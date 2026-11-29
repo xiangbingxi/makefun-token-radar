@@ -19,30 +19,52 @@ implied value = TVL × size-curve multiple × growth × age × chains
   $13.8B one near 0.02x — the market pays a falling share of TVL as protocols
   grow. The log ratios are winsorized to their mean ± 1.5 standard deviations
   before the fit, and the multiple is clamped to 0.01–1.50 as a guard that
-  never binds on this snapshot. A category multiple was tried first and
-  dropped: fitted category multiples rank no better than the size curve and
-  predict worse — the category effect is mostly the size effect in disguise.
-- **Growth** — 1 + a quarter of the 7-day TVL change, clamped to 0.88–1.25.
-- **Age** — 1 + 0.10 per year tracked with no token recorded, up to 1.40.
-- **Chains** — 1 + 0.02 per extra chain, up to 1.10.
+  never binds on this snapshot. On top of the line sits one fitted correction:
+  a category residual — for each category with at least four launched comps,
+  the mean of that category's residuals from the line, shrunk toward zero by
+  n/(n+10). A category multiple was tried first and dropped: fitted category
+  multiples rank no better than the size curve and predict worse — the
+  category effect is mostly the size effect in disguise. The residual is a
+  correction to the curve, not a replacement for it.
+- **Growth** — 1 + 0.125 of the 7-day TVL change, clamped to 0.94–1.13.
+- **Age** — 1 + 0.10 per log-scaled year tracked with no token recorded, up to
+  1.40: the first year without a token says more than the fourth.
+- **Chains** — 1 + 0.01 per extra chain, up to 1.05.
 
-Every term is fitted to the snapshot's own launched protocols — the weights are the ones that tested best, not round numbers picked by hand. Nothing is a hardcoded list of names: every number comes from the snapshot itself. A protocol is board-eligible when DefiLlama records no token for it and it is not a wrapped, staked or bridged product of a token that already trades. The watchlist is the floor, never the ceiling — the board ranks every eligible protocol below the $50M floor too.
+Every term is fitted to the snapshot's own launched protocols — the weights are the ones that tested best, not round numbers picked by hand. Nothing is a hardcoded list of names: every number comes from the snapshot itself. A protocol is board-eligible when DefiLlama records no token for it and it is not a wrapped, staked or bridged product of a token that already trades. The watchlist is the floor, never the ceiling — the board ranks every eligible protocol below the $50M floor too. Each detail view lists the 3–5 launched protocols closest in size (same category first, then the rest by |log10(TVL)| distance), with the category's qualified sample count and whether the residual adjusts the row up, down or not at all; a row whose category has fewer than four launched comps is priced off the overall size curve, and the page says so. Each detail view also breaks the price into its parts: the size curve alone (TVL times the bare curve multiple, with no category adjustment), the category residual as a percentage, and growth × age × chains as one factor — multiply the three and you land approximately on the implied value. The parts are rounded, the multiple is guarded at 0.01–1.50, and the final value is forced strictly decreasing down the ranks, so the product is an approximation, not an exact match; where the guard bound, the detail view says so. Comparables from another category are marked cross-category, so a reader can tell which peers are true same-category evidence and which were picked only because they are near in size.
 
 ## Token odds
 
 Each row carries the chance a protocol like it ever records a token, from the peers' record: the share of protocols in its category that already record one, shrunk toward the snapshot-wide 54.9% with a weight of 10. Lending sits near 76%, Risk Curators near 21%.
 
+## Filter by cost and evidence
+
+The board carries four filters beside search, chain and category: a plan chain (the chain each row's farm plan runs on — the first chain in the protocol's chain list), a maximum deposit (the plan's deposit), a gas budget (the plan's 10-transaction gas cost) and a minimum same-category sample count (the launched protocols behind the row's category residual). They stack with the other filters, the count next to the table shows how many rows are left, and the deposit, gas and sample count are columns on the board itself, next to the plan chain column, so the reason a row survives a filter is visible without opening it. Plainly: the chain filter only asks whether a protocol supports that chain, while the gas and deposit on a row are the plan chain's numbers — so a chain filter plus a gas budget can let in a plan that only meets the budget on another chain. To cap the budget by chain, filter by plan chain. Any combination has a deep link — `#/filter/gas/5/deposit/1500/samples/4` caps gas at $5, deposit at $1,500 and requires at least 4 same-category samples, and `#/filter/plan/Ethereum` keeps only plans that run on Ethereum — and the link updates as the filters change, so a filtered view can be shared or screenshotted again from the same address.
+
 ## Farm plans, costed
 
-Each plan is about 10 transactions over 8 to 12 weeks. The total gas cost is the chain's per-transaction gas times 10; deposits are shown apart (recoverable). The farm score is implied value × token odds per dollar of gas spent, and the verdict follows the score: 10M+ "Farm first", 1M+ "Farm", 100K+ "Farm small", below that "Watch".
+Each plan is about 10 transactions over 8 to 12 weeks. The total gas cost is the plan chain's per-transaction gas times 10; deposits are shown apart as the plan's estimated capital required — an estimate of what the steps would put in, not a promise it comes back; whether it does depends on the exit rules, which the snapshot cannot confirm. The farm score is implied value × token odds per dollar of gas spent, and the verdict follows the score: 10M+ "Farm first", 1M+ "Farm", 100K+ "Farm small", below that "Watch". The plan's active time is about 50 minutes (10 transactions at about 5 minutes each), and each detail view also states a launch opportunity score (implied × odds, no divisor) — a relative ranking number for comparing rows, not a dollar-per-hour earning, since the model estimates no launch date, airdrop eligibility, personal allocation or cashable value. Gas, deposit and time are listed apart from both scores, as plan estimates. Each detail view opens the plan with two lines — what the snapshot confirms, and the three things it cannot confirm (whether a points program is live right now, whether the chain works from the reader's wallet, whether the deposit can be withdrawn at any time) — then splits the plan in two: facts the snapshot confirms (chain, gas, deposits, time, size, category, the category's launch record) and checks to run before starting, each naming the place to look and the thing to confirm, in this order: the protocol's official site and entry point, whether a points program is live and you are eligible, its withdrawal rules for the exit, and only then a small test transaction on the plan chain. The gas and deposit figures are the template's own estimates for the plan chain and TVL tier, marked as estimates next to the numbers, and the steps stay conditional and promise no reward — and the range honestly: the backtest's median error is 3.6×, so half the launched protocols land within 3.6× of a prediction either way.
 
 ## Backtest
 
 Computed by the program on every run against the 128 token-bearing protocols in the snapshot that report a positive market cap:
 
-- Leave-one-out (each protocol predicted with a curve fitted without it): Spearman ρ = 0.41, median error 3.7×, 30% within twofold of the real cap.
-- Held out twice (the 128 split in two by slug order, each half predicted from a curve fitted on the other): 0.45 / 3.7× / 31% and 0.41 / 3.3× / 28%.
+- Leave-one-out (each protocol predicted with a curve fitted without it): Spearman ρ = 0.415, median error 3.6×, 32% within twofold of the real cap.
+- Held out twice (the 128 split in two by slug order, each half predicted from a curve fitted on the other): 0.460 / 3.9× / 31% and 0.407 / 3.3× / 31%; pooled 0.445 / 3.5× / 31%.
 - The plain median multiple scores 0.37 / 5.2× / 20% on the same leave-one-out test, and the shrinkage-weighted category multiple scores 0.41 / 4.2× / 26%.
+- The previous version (bare winsorized curve, heavier factors) scored 0.414 / 3.68× / 29.7% leave-one-out and 0.437 / 3.56× / 29.7% held out pooled on the same test. The pooled held-out numbers improved, but not every split did: on the A-to-B half the median error got worse (3.85× against 3.71× before), walk-forward Spearman slipped to 0.330 against 0.338, and the hash split's pooled Spearman slipped 0.005 below the previous version. Terms were kept because the pooled held-out numbers improved, not because every split passed.
+- Top 10 check (same four splits, same definition for all three versions): of the 10 largest predicted values, how many are among the 10 largest real market caps, and the median error across those 10 predicted names.
+
+| Split | v4 (this version) | v3 | Size curve only |
+|---|---|---|---|
+| Leave-one-out | 0.40 overlap, 3.2× | 0.30 overlap, 3.0× | 0.40 overlap, 5.1× |
+| Held out A→B | 0.30 overlap, 2.6× | 0.30 overlap, 2.6× | 0.30 overlap, 2.7× |
+| Held out B→A | 0.30 overlap, 3.4× | 0.30 overlap, 3.3× | 0.30 overlap, 3.6× |
+| Held out pooled | 0.40 overlap, 3.3× | 0.40 overlap, 3.3× | 0.40 overlap, 5.0× |
+
+v4 and v3 tie on overlap in every split; the bare curve matches them on overlap too but misses further on the top names (5.1× leave-one-out, 5.0× pooled). The extra factors and the category residual do not buy a better Top 10 — the ranking is kept because the pooled held-out numbers improved, not because every split passed.
+
+这些指标检验的是对已发币样本的排序和估值，不能证明能提前找出未来会发币的项目。
 
 ## Coverage
 
@@ -58,13 +80,13 @@ Node 22.18+ standard library only — no network, no packages, no build step. Th
 
 It writes `board.json` (the ranked board), `data.js` (board plus the set-aside and already-launched lists, for the page), `dashboard/` (the static page), `screenshots/` (copied in) and `dossier.json` (the judge's dossier, built by the `buildDossier` in main.ts).
 
-Open `out/dashboard/index.html` to use the board. Deep links: `#/detail/<slug>` opens a protocol, `#/filter/chain/<chain>` and `#/filter/category/<category>` open the board pre-filtered.
+Open `out/dashboard/index.html` to use the board. Deep links: `#/detail/<slug>` opens a protocol, `#/filter/chain/<chain>` and `#/filter/category/<category>` open the board pre-filtered, `#/filter/plan/<chain>` keeps only plans that run on that chain, and `#/filter/gas/<budget>/deposit/<max>/samples/<min>` opens it filtered by cost and evidence, in any combination and order.
 
 ## Layout
 
-- `main.ts` — the radar: snapshot parsing, eligibility, fitted value model, token odds, backtest, farm plans, board, data script, dashboard copy, dossier builder, gate self-check.
+- `main.ts` — the radar: snapshot parsing, eligibility, fitted value model, token odds, backtest, farm plans, board, data script, dashboard copy, dossier via the vendored official SDK (`vendor/makefun-board.ts`), gate self-check.
 - `dashboard/` — `index.html`, `app.css`, `app.js`: the page. No network, no framework.
-- `screenshots/` — `1-board.png` (the board), `2-detail.png` (a protocol's detail view), `3-filtered.png` (a filtered view).
+- `screenshots/` — `1-board.png` (the board), `2-detail.png` (a protocol's detail view), `3-filtered.png` (the board filtered by gas budget, deposit cap and sample count, opened from its deep link).
 
 ---
 

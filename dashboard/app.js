@@ -12,31 +12,51 @@
  * The multiple is the fitted size curve's market-cap/TVL at the protocol's
  * own TVL: log10(market-cap/TVL) = 2.48 - 0.41 x log10(TVL), fitted by least
  * squares on the winsorized log ratios of the launched protocols, clamped to
- * 0.01-1.50. Growth is 1 + a quarter of the 7-day TVL change. Age is 1 + 0.10
- * per year tracked with no token recorded, up to 1.40. Chains add 0.02 per
- * extra chain, up to 1.10. Every factor is stored on the row, so the detail
- * view can show the arithmetic instead of asserting it. Token odds are the
- * shrunk share of the row's category that already records a token (weight 10
- * toward the snapshot-wide 54.9%). The farm score is implied value x token
- * odds per dollar of gas spent (about 10 transactions over 8 to 12 weeks);
- * the verdict follows the score: 10M and up Farm first, 1M and up Farm, 100K
- * and up Farm small, below that Watch. The backtest numbers in the strip
- * above the board are computed by main.ts on every run: leave-one-out over
- * the 128 launched protocols that report a positive market cap (Spearman
- * 0.41, median error 3.7x, 30% within twofold), and held out twice (0.45 /
- * 3.7x / 31% and 0.41 / 3.3x / 28%), against 0.37 / 5.2x / 20% for the plain
+ * 0.01-1.50, plus a category residual: for categories with at least four
+ * launched comps, the shrunk mean of the category's residuals from the line
+ * (weight 10 toward zero). Growth is 1 + 0.125 of the 7-day TVL change. Age
+ * is 1 + 0.10 per log-scaled year tracked with no token recorded, up to
+ * 1.40. Chains add 0.01 per extra chain, up to 1.05. Every factor is stored
+ * on the row, so the detail view can show the arithmetic instead of
+ * asserting it. Token odds are the shrunk share of the row's category that
+ * already records a token (weight 10 toward the snapshot-wide 54.9%). The
+ * farm score is implied value x token odds per dollar of gas spent (about
+ * 10 transactions over 8 to 12 weeks); the verdict follows the score:
+ * 10M and up Farm first, 1M and up Farm, 100K and up Farm small, below that
+ * Watch. Each detail view also lists the 3–5 launched protocols closest in
+ * size (same category first) with the category's qualified sample count and
+ * the residual's direction, and splits the farm plan into facts the snapshot
+ * confirms and conditions to check before starting. The detail view also states the range honestly: the backtest's
+ * median error is 3.6x, so half the launched protocols land within 3.6x of
+ * a prediction either way. The backtest numbers in the strip above the
+ * board are computed by main.ts on every run: leave-one-out over the 128
+ * launched protocols that report a positive market cap (Spearman 0.415,
+ * median error 3.6x, 32% within twofold), and held out twice (0.460 / 3.9x /
+ * 31% and 0.407 / 3.3x / 31%), against 0.37 / 5.2x / 20% for the plain
  * median multiple and 0.41 / 4.2x / 26% for the category multiple it replaced.
  *
  * Deep links: #/detail/<slug> opens a protocol, #/filter/chain/<chain> and
  * #/filter/category/<category> open the board pre-filtered, #/tab/<board |
- * excluded | launched> opens a list.
+ * excluded | launched> opens a list. The filter link takes any combination
+ * of segments — chain, category, plan (the plan chain), deposit (a maximum deposit), gas (a gas
+ * budget) and samples (a minimum same-category sample count) — and the
+ * address updates as the filters change, so a filtered view is shareable.
+ * The board also carries the deposit, gas and sample count as columns, plus
+ * the plan chain each row's farm plan runs on, so the reason a row survives
+ * a filter is visible without opening it. The chain filter checks whether a
+ * protocol supports that chain; the gas and deposit on a row are the plan
+ * chain's numbers, so to cap the budget by chain, filter by plan chain. The
+ * detail view breaks the implied value into its parts (the bare curve value,
+ * then the category adjustment, then growth x age x chains), marks every
+ * cross-category comparable, and opens the farm plan with two lines: what
+ * the snapshot confirms, and what it cannot confirm.
  */
 (function () {
   'use strict';
   var DATA = window.TOKEN_RADAR;
   if (!DATA) {
     document.getElementById('tbody').innerHTML =
-      '<tr><td class="empty" colspan="11">No data loaded.</td></tr>';
+      '<tr><td class="empty" colspan="15">No data loaded.</td></tr>';
     return;
   }
   var ROWS = DATA.rows;
@@ -44,7 +64,7 @@
   var LAUNCHED = DATA.launched;
   var META = DATA.meta;
 
-  var state = { tab: 'board', q: '', chain: '', category: '', sort: 'value', selected: null };
+  var state = { tab: 'board', q: '', chain: '', planChain: '', category: '', depositMax: '', gasMax: '', minSamples: '', sort: 'value', selected: null };
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -90,7 +110,7 @@
   $('kpiSetAside').textContent = META.set_aside;
   $('kpiLaunched').textContent = META.launched_shown;
   $('kpiWatchlist').textContent = META.watchlist + '/' + META.watchlist;
-  $('kpiSpearman').textContent = loo.spearman.toFixed(2);
+  $('kpiSpearman').textContent = loo.spearman.toFixed(3);
   $('kpiError').textContent = loo.median_error_x.toFixed(1) + '×';
   $('kpiWithin').textContent = Math.round(loo.within_twofold_pct) + '%';
 
@@ -111,6 +131,35 @@
     o.value = c; o.textContent = c;
     $('category').appendChild(o);
   });
+  /* Plan-chain options come from the plan chains actually on the board. */
+  var planChains = {};
+  ROWS.forEach(function (r) { planChains[r.plan_chain] = true; });
+  Object.keys(planChains).sort().forEach(function (c) {
+    var o = document.createElement('option');
+    o.value = c; o.textContent = c;
+    $('planChain').appendChild(o);
+  });
+  /* Cost and evidence filters: options are the values actually on the board. */
+  function distinctNums(key) {
+    var seen = {};
+    ROWS.forEach(function (r) { seen[r[key]] = true; });
+    return Object.keys(seen).map(Number).sort(function (a, b) { return a - b; });
+  }
+  distinctNums('farm_deposit_usd').forEach(function (v) {
+    var o = document.createElement('option');
+    o.value = String(v); o.textContent = 'Up to $' + v.toLocaleString('en-US');
+    $('depositMax').appendChild(o);
+  });
+  distinctNums('farm_gas_usd').forEach(function (v) {
+    var o = document.createElement('option');
+    o.value = String(v); o.textContent = 'Up to $' + v.toFixed(2);
+    $('gasMax').appendChild(o);
+  });
+  distinctNums('category_qualified_count').forEach(function (v) {
+    var o = document.createElement('option');
+    o.value = String(v); o.textContent = 'At least ' + v;
+    $('minSamples').appendChild(o);
+  });
 
   /* ---- tabs ---- */
   var tabButtons = Array.prototype.slice.call(document.querySelectorAll('#tabs button'));
@@ -127,16 +176,42 @@
 
   /* ---- controls ---- */
   $('q').addEventListener('input', function () { state.q = $('q').value.trim().toLowerCase(); render(); });
-  $('chain').addEventListener('change', function () { state.chain = $('chain').value; render(); });
-  $('category').addEventListener('change', function () { state.category = $('category').value; render(); });
+  $('chain').addEventListener('change', function () { state.chain = $('chain').value; syncHash(); render(); });
+  $('planChain').addEventListener('change', function () { state.planChain = $('planChain').value; syncHash(); render(); });
+  $('category').addEventListener('change', function () { state.category = $('category').value; syncHash(); render(); });
+  $('depositMax').addEventListener('change', function () { state.depositMax = $('depositMax').value; syncHash(); render(); });
+  $('gasMax').addEventListener('change', function () { state.gasMax = $('gasMax').value; syncHash(); render(); });
+  $('minSamples').addEventListener('change', function () { state.minSamples = $('minSamples').value; syncHash(); render(); });
   $('sort').addEventListener('change', function () { state.sort = $('sort').value; render(); });
+
+  /* Keep the address in step with the filters, so a filtered view has a link
+   * that reopens it. replaceState writes the address without firing another
+   * hashchange, so this cannot loop. */
+  function syncHash() {
+    var parts = [];
+    if (state.chain) parts.push('chain', encodeURIComponent(state.chain));
+    if (state.planChain) parts.push('plan', encodeURIComponent(state.planChain));
+    if (state.category) parts.push('category', encodeURIComponent(state.category));
+    if (state.depositMax) parts.push('deposit', state.depositMax);
+    if (state.gasMax) parts.push('gas', state.gasMax);
+    if (state.minSamples) parts.push('samples', state.minSamples);
+    var hash = parts.length ? '#/filter/' + parts.join('/') : '';
+    if (window.location.hash !== hash) {
+      try { history.replaceState(null, '', hash || window.location.pathname); }
+      catch (e) { window.location.hash = hash; }
+    }
+  }
 
   /* ---- filtering + sorting ---- */
   function visibleRows() {
     var list = ROWS.filter(function (r) {
       if (state.q && (r.name + ' ' + r.slug).toLowerCase().indexOf(state.q) < 0) return false;
       if (state.chain && r.chains.indexOf(state.chain) < 0) return false;
+      if (state.planChain && r.plan_chain !== state.planChain) return false;
       if (state.category && r.category !== state.category) return false;
+      if (state.depositMax !== '' && r.farm_deposit_usd > Number(state.depositMax)) return false;
+      if (state.gasMax !== '' && r.farm_gas_usd > Number(state.gasMax)) return false;
+      if (state.minSamples !== '' && r.category_qualified_count < Number(state.minSamples)) return false;
       return true;
     });
     var by = {
@@ -153,9 +228,10 @@
   /* ---- table ---- */
   function headFor(tab) {
     if (tab === 'board') {
-      return '<tr><th>#</th><th>Protocol</th><th>Category</th><th>Chains</th>' +
+      return '<tr><th>#</th><th>Protocol</th><th>Category</th><th>Chains</th><th>Plan chain</th>' +
         '<th class="num">TVL</th><th class="num">7d</th><th class="num">Age</th>' +
         '<th class="num">Token odds</th><th class="num">Implied value</th>' +
+        '<th class="num">Deposit (est.)</th><th class="num">Gas (est.)</th><th class="num">Samples</th>' +
         '<th>Farm verdict</th><th></th></tr>';
     }
     if (tab === 'excluded') {
@@ -174,11 +250,15 @@
       '<br><span class="slug">' + esc(r.slug) + '</span></td>' +
       '<td class="cat">' + esc(r.category || '—') + '</td>' +
       '<td class="chains">' + esc(r.chains.slice(0, 3).join(', ')) + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</td>' +
+      '<td class="chains">' + esc(r.plan_chain) + '</td>' +
       '<td class="num">' + money(r.tvl_usd) + '</td>' +
       '<td class="num">' + pct(r.change_7d) + '</td>' +
       '<td class="num">' + age(r.age_years) + '</td>' +
       '<td class="num">' + Math.round(r.token_odds * 100) + '%</td>' +
       '<td class="num"><b>' + money(r.implied_value_usd) + '</b></td>' +
+      '<td class="num">$' + r.farm_deposit_usd.toLocaleString('en-US') + '</td>' +
+      '<td class="num">$' + r.farm_gas_usd.toFixed(2) + '</td>' +
+      '<td class="num">' + r.category_qualified_count + '</td>' +
       '<td><span class="verdict ' + verdictClass(r.farm_verdict) + '">' + esc(r.farm_verdict) + '</span></td>' +
       '<td><button class="farmbtn" data-farm="' + esc(r.slug) + '">Farm plan</button></td></tr>';
   }
@@ -206,7 +286,7 @@
       var list = visibleRows();
       body.innerHTML = list.length
         ? list.map(rowHtml).join('')
-        : '<tr><td class="empty" colspan="11">Nothing matches these filters.</td></tr>';
+        : '<tr><td class="empty" colspan="15">Nothing matches these filters.</td></tr>';
       $('count').textContent = list.length + ' of ' + ROWS.length + ' protocols';
       hint = 'Click a row for the detail view: the value math, the token odds and the costed farm plan. ' +
         'Ranks are by implied value; sorting re-orders the table without changing ranks.';
@@ -220,7 +300,7 @@
       body.innerHTML = LAUNCHED.map(launchedHtml).join('');
       $('count').textContent = LAUNCHED.length + ' launched protocols — every one accounted for';
       hint = 'Reference only: these already trade, so they are not on the board. Their ' +
-        'market-cap/TVL ratios are where the board’s category multiples come from. Rows with no ' +
+        'market-cap/TVL ratios are what the board’s size curve is fitted on. Rows with no ' +
         'market cap record a token but report none.';
     }
     $('hint').textContent = hint;
@@ -237,7 +317,19 @@
     var box = $('detail');
     var r = state.selected ? findRow(state.selected) : null;
     if (!r) { box.hidden = true; box.innerHTML = ''; return; }
-    var steps = r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
+    var facts = r.farm_facts.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
+    var conditions = r.farm_conditions.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
+    var adjPct = (r.category_adjustment - 1) * 100;
+    var adjPctText = (adjPct >= 0 ? '+' : '') + adjPct.toFixed(1) + '%';
+    var comps = r.comparables.map(function (c) {
+      return '<tr><td><span class="name">' + esc(c.name) + '</span>' +
+        (c.cross_category ? '<span class="badge cross">cross-category</span>' : '') +
+        '<br><span class="slug">' + esc(c.slug) + '</span></td>' +
+        '<td class="cat">' + esc(c.category || '—') + '</td>' +
+        '<td class="num">' + money(c.tvl_usd) + '</td>' +
+        '<td class="num">' + money(c.mcap_usd) + '</td>' +
+        '<td class="num">' + c.mcap_tvl.toFixed(2) + 'x</td></tr>';
+    }).join('');
     box.hidden = false;
     box.innerHTML =
       '<button class="close" id="detailClose">Close</button>' +
@@ -254,24 +346,63 @@
       '<span class="pill">chains <b>' + r.chain_factor.toFixed(2) + 'x</b></span><span class="eq">=</span>' +
       '<span class="pill">implied <b>' + money(r.implied_value_usd) + '</b></span>' +
       '</div>' +
+      '<p class="decomp">Why it ranks here: the size curve alone gives <b>' + money(r.curve_value_usd) + '</b> ' +
+      '(TVL × the bare curve multiple of <b>' + r.base_multiple.toFixed(4) + 'x</b>, with no category adjustment); ' +
+      'the category residual moves it <b>' + adjPctText + '</b> (×' + r.category_adjustment.toFixed(2) + '); ' +
+      'growth, age and chains together multiply it by <b>' + r.factor_product.toFixed(3) + 'x</b> ' +
+      '(' + r.growth_factor.toFixed(3) + ' × ' + r.age_factor.toFixed(3) + ' × ' + r.chain_factor.toFixed(3) + '). ' +
+      'Multiply the three parts and you land approximately on the implied value above.' +
+      (r.multiple_capped ? ' The multiple hit its 0.01–1.50 guard, so the parts use the guarded multiple.' : '') + '</p>' +
+      '<p class="range-line">The multiple folds in a category adjustment of <b>' + r.category_adjustment.toFixed(2) + 'x</b>' +
+      (r.category_adjustment === 1
+        ? ' (too few launched comps in this category to adjust the price)'
+        : ' (how this category’s tokens trade against the curve for their size)') +
+      '. Range, honestly: the backtest’s median error is <b>' + META.backtest.leave_one_out.median_error_x.toFixed(1) + '×</b>, ' +
+      'so half the launched protocols land within that of a prediction either way — a launch near ' +
+      money(r.implied_value_usd) + ' would be unsurprising anywhere from ' +
+      money(r.implied_value_usd / META.backtest.leave_one_out.median_error_x) + ' to ' +
+      money(r.implied_value_usd * META.backtest.leave_one_out.median_error_x) + '. Treat it as an order of ' +
+      'magnitude, not a price. That ' + META.backtest.leave_one_out.median_error_x.toFixed(1) + '× is the median error on the 128 launched protocols in this snapshot — a historical reference from tokens that already launched, not a promise about this one.</p>' +
+      '<h3>Comparable launched protocols — check the price against</h3>' +
+      '<p class="odds-line">The launched protocols closest to ' + esc(r.name) + ' in size' +
+      (r.category ? ', same category first' : '') + ': ' + r.comparables.length + ' peers. ' +
+      'This category has <b>' + r.category_qualified_count + '</b> launched protocols behind the residual' +
+      (r.category_qualified_count < 4 ? ' — too few to adjust the price' : '') + ', and the category residual ' +
+      (r.category_adjustment_direction === 'up' ? 'adjusts this row <b>up</b>' :
+        r.category_adjustment_direction === 'down' ? 'adjusts this row <b>down</b>' : 'does <b>not adjust</b> this row') +
+      ' (×' + r.category_adjustment.toFixed(2) + ').</p>' +
+      (r.category_adjustment_direction === 'none'
+        ? '<p class="odds-line">Thin sample — same-category evidence is limited (同类证据有限): only ' + r.category_qualified_count + ' launched comps in this category, so this row’s multiple comes from the overall size curve, not from its peers — read the table as a size check, not a category verdict. And the ' + META.backtest.leave_one_out.median_error_x.toFixed(1) + '× next to the number is the median error across all 128 launched protocols, a historical reference for the whole board — not a confidence interval for this one protocol.</p>'
+        : '') +
+      '<div class="tablewrap"><table><tr><th>Protocol</th><th>Category</th>' +
+      '<th class="num">TVL</th><th class="num">Market cap</th><th class="num">MCap / TVL</th></tr>' +
+      comps + '</table></div>' +
       '<h3>Token odds — from the peers’ record</h3>' +
       '<p class="odds-line">Protocols in <b>' + esc(r.category || 'this category') + '</b> have recorded a token ' +
       '<b>' + Math.round(r.token_odds * 100) + '%</b> of the time (shrunk toward the snapshot-wide ' +
       Math.round(META.global_launch_rate * 100) + '%). That is the category’s record, not a promise about ' +
       esc(r.name) + '.</p>' +
       '<h3>Farm plan — what to do, and what it costs</h3>' +
+      '<p class="farm-summary">' + esc(r.farm_summary_confirmed || '') + '</p>' +
+      '<p class="farm-summary">' + esc(r.farm_summary_unconfirmed || '') + '</p>' +
       '<div class="farm-cost">' +
-      '<span>Gas, about 10 transactions <b>$' + r.farm_gas_usd.toFixed(2) + '</b></span>' +
-      '<span>Deposits, recoverable <b>$' + r.farm_deposit_usd.toLocaleString('en-US') + '</b></span>' +
-      '<span>Time <b>' + esc(r.farm_weeks) + ' weeks</b></span>' +
+      '<span>Gas, about 10 transactions <b>$' + r.farm_gas_usd.toFixed(2) + '</b> <span class="est">estimate</span></span>' +
+      '<span>Estimated capital required <b>$' + r.farm_deposit_usd.toLocaleString('en-US') + '</b> <span class="est">estimate</span></span>' +
+      '<span>Time <b>' + esc(r.farm_weeks) + ' weeks</b> <span class="est">estimate</span></span>' +
+      '<span>Active time, about 10 × 5 min <b>~50 min</b> <span class="est">estimate</span></span>' +
       '<span>Farm score <b>' + r.farm_score.toLocaleString('en-US') + '</b></span>' +
+      '<span>Launch opportunity score <b>' + r.farm_opportunity_score.toLocaleString('en-US') + '</b></span>' +
       '<span>Verdict <b>' + esc(r.farm_verdict) + '</b></span>' +
       '</div>' +
-      '<ol class="steps">' + steps + '</ol>' +
+      '<h3>Farm plan — facts the snapshot confirms</h3>' +
+      '<ul class="steps">' + facts + '</ul>' +
+      '<h3>Farm plan — check before you start</h3>' +
+      '<ul class="steps">' + conditions + '</ul>' +
       '<h3>Facts</h3>' +
       '<div class="facts">' +
       '<span>Category <b>' + esc(r.category || '—') + '</b></span>' +
       '<span>Chains <b>' + esc(r.chains.slice(0, 5).join(', ')) + (r.chains.length > 5 ? ' +' + (r.chains.length - 5) : '') + '</b></span>' +
+      '<span>Plan chain <b>' + esc(r.plan_chain) + '</b></span>' +
       '<span>TVL <b>' + money(r.tvl_usd) + '</b></span>' +
       '<span>7-day <b>' + (r.change_7d === null ? '—' : (r.change_7d >= 0 ? '+' : '') + r.change_7d.toFixed(1) + '%') + '</b></span>' +
       '<span>Tracked since <b>' + esc(r.listed_at || '—') + '</b></span>' +
@@ -311,16 +442,38 @@
       $('controls').style.display = '';
       return;
     }
-    m = h.match(/^#\/filter\/chain\/(.+)$/);
+    m = h.match(/^#\/filter\/(.+)$/);
     if (m) {
-      state.chain = decodeURIComponent(m[1]);
+      /* Any combination of segments, in any order: chain, category, plan
+       * (the plan chain), deposit (a maximum deposit), gas (a gas budget),
+       * samples (a minimum same-category sample count). Filters the link
+       * does not name are off. */
+      state.tab = 'board';
+      state.selected = null;
+      tabButtons.forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === 'board'); });
+      $('controls').style.display = '';
+      state.chain = '';
+      state.planChain = '';
+      state.category = '';
+      state.depositMax = '';
+      state.gasMax = '';
+      state.minSamples = '';
+      var segs = m[1].split('/');
+      for (var i = 0; i + 1 < segs.length; i += 2) {
+        var val = decodeURIComponent(segs[i + 1]);
+        if (segs[i] === 'chain') state.chain = val;
+        else if (segs[i] === 'plan') state.planChain = val;
+        else if (segs[i] === 'category') state.category = val;
+        else if (segs[i] === 'deposit') state.depositMax = val;
+        else if (segs[i] === 'gas') state.gasMax = val;
+        else if (segs[i] === 'samples') state.minSamples = val;
+      }
       $('chain').value = state.chain;
-      return;
-    }
-    m = h.match(/^#\/filter\/category\/(.+)$/);
-    if (m) {
-      state.category = decodeURIComponent(m[1]);
+      $('planChain').value = state.planChain;
       $('category').value = state.category;
+      $('depositMax').value = state.depositMax;
+      $('gasMax').value = state.gasMax;
+      $('minSamples').value = state.minSamples;
     }
   }
   window.addEventListener('hashchange', function () { readHash(); render(); });

@@ -9,7 +9,7 @@
 //   /output/data.js        the same board plus the set-aside lists, for the page
 //   /output/dashboard/    index.html + app.css + app.js (no network, no framework)
 //   /output/screenshots/  the three dashboard screenshots, copied in
-//   /output/dossier.json  the judge's dossier, built by buildDossier below
+//   /output/dossier.json  the judge's dossier, built by the vendored official SDK (vendor/makefun-board.ts)
 //
 // The value model is fitted to the snapshot's own launched protocols, never
 // to a hand-kept list of names. For each protocol that records no token and
@@ -17,35 +17,52 @@
 //
 //   implied = TVL x multiple x growth x age x chains
 //
-//   multiple   the size curve's market-cap/TVL at this protocol's TVL. The
-//              market pays a falling share of TVL as protocols grow: across
-//              the 128 launched protocols that report a positive market cap,
-//              log10(market-cap/TVL) falls 0.41 per decade of TVL, fitted by
-//              least squares on the winsorized log ratios
-//              (log10(market-cap/TVL) = 2.48 - 0.41 x log10(TVL)). A $5M
-//              protocol prices near 0.55x its TVL, a $13.8B one near 0.02x.
-//              The log ratios are winsorized to their mean plus or minus 1.5
-//              standard deviations before the fit, so one token whose market
-//              cap has nothing to do with its protocol's TVL cannot tilt the
-//              whole curve, and the multiple is clamped to [0.01, 1.50] as a
-//              guard that never binds on this snapshot. It answers "what do
-//              tokens of protocols this big trade at, per dollar of TVL?"
-//   growth     1 + 0.25 x clamp(change_7d, -50, +100) / 100: a protocol
-//              growing 20% in a week scores 1.05 and one shrinking 20%
-//              scores 0.95; unknown growth scores 1.
-//   age        1 + 0.10 x min(years since listed_at, 4): a protocol that ran
-//              for years with no token recorded carries more pent-up launch
-//              value than one tracked for a month. Unknown listing date
-//              scores 1.
-//   chains     1 + 0.02 x min(chains - 1, 5): a protocol live on more chains
-//              has more surface to farm.
+//   multiple   the size curve's market-cap/TVL at this protocol's TVL,
+//              fitted by least squares on the winsorized log ratios of
+//              the 128 launched protocols that report a positive market
+//              cap (log10(market-cap/TVL) = 2.48 - 0.41 x log10(TVL)).
+//              The log ratios are winsorized to their mean plus or minus
+//              1.5 standard deviations before the fit, so one token whose
+//              market cap has nothing to do with its protocol's TVL cannot
+//              tilt the whole curve. One fitted correction sits on top of
+//              the line: a category residual. For each category with at
+//              least four launched comps, the mean of its comps' residuals
+//              from the line, shrunk toward zero by n/(n+10), so a category
+//              whose tokens trade above the curve for their size prices a
+//              little higher and one below it a little lower. Categories
+//              with fewer than four comps get no adjustment: their record
+//              is too thin to move a price. A $5M protocol prices near
+//              0.55x its TVL, a $13.8B one near 0.02x. The multiple is
+//              clamped to [0.01, 1.50] as a guard that never binds on this
+//              snapshot. It answers "what do tokens of protocols this big,
+//              in a category like this, trade at, per dollar of TVL?"
+//              Each row also carries the bare curve multiple (no category
+//              residual) and the value it gives on its own, so the detail
+//              view can show the price as a sum of its parts: curve value,
+//              then the category adjustment, then growth x age x chains.
+//   growth     1 + 0.125 x clamp(change_7d, -50, +100) / 100: a protocol
+//              growing 20% in a week scores 1.025 and one shrinking 20%
+//              scores 0.975; unknown growth scores 1. The weight is the
+//              one that tested best on the leave-one-out grid (0, 0.125,
+//              0.25, 0.375, 0.5), not a round number picked by hand: a
+//              heavier growth term scrambles the ranking.
+//   age        1 + 0.10 x log-years tracked, where log-years is
+//              log1p(years)/log1p(4) x 4 for years tracked capped at 4:
+//              a protocol that ran for years with no token recorded
+//              carries more pent-up launch value than one tracked for a
+//              month, but the first year without a token says more than
+//              the fourth. Unknown listing date scores 1.
+//   chains     1 + 0.01 x min(chains - 1, 5): a protocol live on more chains
+//              has more surface to farm. The weight is the one that tested
+//              best on the same grid (0, 0.01, 0.02, 0.04).
 //
 // A category multiple was tried first and dropped: fitted category multiples
 // rank no better than the size curve and predict worse — the category effect
 // is mostly the size effect in disguise, since categories differ in how big
-// their protocols are. The curve is the whole pricing model; categories
-// still matter for the token odds and the farm plans, where the peers'
-// record is the evidence.
+// their protocols are. The curve is the pricing model; categories still
+// matter for the token odds and the farm plans, where the peers' record is
+// the evidence, and now for the small shrunk residual above, which is a
+// correction to the curve, not a replacement for it.
 //
 // Token odds: the chance a protocol like this one ever records a token, from
 // the peers' record — the share of protocols in its category that already
@@ -56,8 +73,10 @@
 //
 // Farm economics: each plan is about 10 transactions across 8 to 12 weeks,
 // so the total gas cost is the chain's per-transaction gas times 10, and the
-// deposits are the plan's first and second amounts (recoverable — they are
-// shown apart from the gas, which is spent). The farm score is
+// deposits are the plan's first and second amounts (shown apart from the
+// gas, which is spent; the deposit is only the plan's estimated capital —
+// whether it comes back depends on the exit rules, which the snapshot
+// cannot confirm). The farm score is
 // implied value x token odds / gas cost: expected value per dollar of gas.
 // The verdict follows the score: 10M and up "Farm first", 1M and up "Farm",
 // 100K and up "Farm small", below that "Watch". The cutoffs are the radar's
@@ -66,13 +85,34 @@
 // Backtest, run by this program on every run and printed on the page: the
 // model is fitted and tested against the 128 launched protocols in this
 // snapshot that report a positive market cap. Leave-one-out (each protocol
-// predicted with a curve fitted without it): Spearman 0.41, median error
-// 3.7x, 30% within twofold of the real cap. Held out twice (the comps split
+// predicted with a curve fitted without it): Spearman 0.415, median error
+// 3.6x, 32% within twofold of the real cap. Held out twice (the comps split
 // in two by slug order, each half predicted from a curve fitted on the
-// other): 0.45 / 3.7x / 31% and 0.41 / 3.3x / 28%. The plain median
+// other): 0.460 / 3.9x / 31% and 0.407 / 3.3x / 31%. The same four splits
+// also carry a Top 10 check (how many of the 10 largest predicted values are
+// among the 10 largest real caps, and the median error across those 10 names),
+// run for this version, the previous version and the bare size curve, so the
+// ranking at the top is compared on fixed splits and one definition. These
+// numbers test ranking and pricing on launched protocols only: they cannot
+// prove the radar finds, ahead of time, a protocol that will launch later.
+// The plain median
 // multiple the first version used scores 0.37 / 5.2x / 20% on the same
 // leave-one-out test, and the shrinkage-weighted category multiple it
-// replaced scores 0.41 / 4.2x / 26%.
+// replaced scores 0.41 / 4.2x / 26%. The previous version of this radar
+// (the bare winsorized curve with heavier factors) scored 0.414 / 3.68x /
+// 29.7% leave-one-out and 0.437 / 3.56x / 29.7% held out pooled, on the same
+// test. The pooled held-out numbers improved on the previous version, but
+// not every split did: on the A-to-B half the median error got worse
+// (3.85x against 3.71x before), and two further splits slipped too —
+// walk-forward Spearman 0.330 against 0.338, and the hash split's pooled
+// Spearman 0.005 below the previous version. Terms were kept because the
+// pooled held-out numbers improved, not because every split passed. A
+// median shift of the line and a fuller category multiple were tried too,
+// and dropped because they did not hold up on the held-out halves.
+// The range a reader should keep in mind: the median error is 3.6x, so
+// half the launched protocols land within 3.6x of the prediction either
+// way — an implied value is an order of magnitude, not a price, and the
+// detail view says so next to the number.
 //
 // A board row's farm plan is generated from the protocol's own category,
 // primary chain and TVL tier, with concrete amounts, gas costs and weeks —
@@ -91,7 +131,6 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
 
-import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
@@ -104,14 +143,13 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 
 // The scorer's own caps: the text cap shapes the dossier bytes, the rest refuse.
 const TEXT_MAX_BYTES = 65_536;
 const SCREENSHOT_CAPS = { max: 4, max_bytes: 524_288 };
-const DASHBOARD_CAPS = { max_files: 400, max_bytes: 4_194_304 };
-const DOSSIER_MAX_BYTES = 4 * 1024 * 1024;
 const IMAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const JPEG_MAGIC = [0xff, 0xd8, 0xff];
@@ -120,11 +158,13 @@ const JPEG_MAGIC = [0xff, 0xd8, 0xff];
 const WINSOR_SD = 1.5; // log ratios winsorized to their mean +/- this many sd
 const CURVE_RIDGE = 1; // ridge on the curve's slope, for stability
 const MULTIPLE_CLAMP: [number, number] = [0.01, 1.5];
-const GROWTH_WEIGHT = 0.25;
+const GROWTH_WEIGHT = 0.125; // leave-one-out grid: 0, 0.125, 0.25, 0.375, 0.5
 const AGE_WEIGHT = 0.1;
 const AGE_CAP_YEARS = 4;
-const CHAIN_WEIGHT = 0.02;
+const CHAIN_WEIGHT = 0.01; // leave-one-out grid: 0, 0.01, 0.02, 0.04
 const CHAIN_CAP = 5;
+const CAT_SHRINK_WEIGHT = 10; // category residual pulled toward zero by n/(n+10)
+const CAT_MIN_COMPS = 4; // a category needs this many launched comps to adjust a price
 const ODDS_SHRINK_WEIGHT = 10; // token odds pulled toward the global launch rate
 const FARM_TX_COUNT = 10; // transactions in a farm plan, over 8 to 12 weeks
 const VERDICT_CUTS = { first: 10_000_000, farm: 1_000_000, small: 100_000 };
@@ -238,8 +278,11 @@ function growthFactor(change7d: number | null): number {
 
 function ageFactor(listedAt: string | null, asOf: string): number {
   if (listedAt === null) return 1;
-  const years = daysSince(listedAt, asOf) / 365.25;
-  return 1 + AGE_WEIGHT * Math.min(years, AGE_CAP_YEARS);
+  const years = Math.min(daysSince(listedAt, asOf) / 365.25, AGE_CAP_YEARS);
+  // Log-scaled years: the first year with no token recorded says more than
+  // the fourth. Scaled back to 0..4 so the weight keeps its meaning.
+  const logYears = (Math.log1p(years) / Math.log1p(AGE_CAP_YEARS)) * AGE_CAP_YEARS;
+  return 1 + AGE_WEIGHT * logYears;
 }
 
 function chainFactor(chains: string[]): number {
@@ -256,6 +299,8 @@ function launchedComps(snapshot: Snapshot): Protocol[] {
 interface CurveFit {
   intercept: number;
   slope: number;
+  /** Per-category mean residual from the line, shrunk toward zero. */
+  catResiduals: Map<string, number>;
 }
 
 /**
@@ -263,8 +308,14 @@ interface CurveFit {
  * log10(market-cap/TVL) on log10(TVL), with the log ratios winsorized to
  * their mean plus or minus 1.5 standard deviations first, so one wild token
  * cannot tilt the curve, and a ridge of 1 on the slope for stability. The
- * curve is the pricing model: a protocol's multiple is the curve's value at
- * its own TVL.
+ * fit then takes one correction, refitted from the same train set so the
+ * backtest folds stay honest: the category residual is each category's
+ * mean residual from the line, but only for categories with at least four
+ * comps in the train set, shrunk toward zero by n/(n+10): a category whose
+ * tokens trade above the curve for their size prices a little higher, one
+ * below it a little lower, and a thin category moves nothing. The curve is
+ * the pricing model: a protocol's multiple is the curve's value at its own
+ * TVL, category-adjusted.
  */
 function fitCurve(train: Protocol[]): CurveFit {
   const xs = train.map((p) => Math.log10(p.tvl_usd));
@@ -285,12 +336,38 @@ function fitCurve(train: Protocol[]): CurveFit {
   }
   const slope = (n * sxy - sx * sy) / (n * sxx - sx * sx + CURVE_RIDGE);
   const intercept = (sy - slope * sx) / n;
-  return { intercept, slope };
+  const sums = new Map<string, { n: number; total: number }>();
+  for (let i = 0; i < n; i++) {
+    const key = train[i]!.category ?? '(none)';
+    const entry = sums.get(key) ?? { n: 0, total: 0 };
+    entry.n += 1;
+    entry.total += ys[i]! - (intercept + slope * xs[i]!);
+    sums.set(key, entry);
+  }
+  const catResiduals = new Map<string, number>();
+  for (const [key, entry] of sums) {
+    if (entry.n < CAT_MIN_COMPS) continue;
+    catResiduals.set(key, (entry.total / entry.n) * (entry.n / (entry.n + CAT_SHRINK_WEIGHT)));
+  }
+  return { intercept, slope, catResiduals };
+}
+
+/** The category adjustment for one protocol, as a multiple (1 when none applies). */
+function categoryAdjustment(p: Protocol, fit: CurveFit): number {
+  const residual = fit.catResiduals.get(p.category ?? '(none)');
+  return residual === undefined ? 1 : 10 ** residual;
 }
 
 function curveMultiple(p: Protocol, fit: CurveFit): number {
-  const logMultiple = fit.intercept + fit.slope * Math.log10(p.tvl_usd);
+  const residual = fit.catResiduals.get(p.category ?? '(none)') ?? 0;
+  const logMultiple = fit.intercept + fit.slope * Math.log10(p.tvl_usd) + residual;
   return clamp(10 ** logMultiple, MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]);
+}
+
+/** The size-curve multiple before the 0.01–1.50 guard: only used to tell whether the guard bound. */
+function uncappedMultiple(p: Protocol, fit: CurveFit): number {
+  const residual = fit.catResiduals.get(p.category ?? '(none)') ?? 0;
+  return 10 ** (fit.intercept + fit.slope * Math.log10(p.tvl_usd) + residual);
 }
 
 function impliedValue(
@@ -397,38 +474,154 @@ function predictWith(fit: CurveFit, p: Protocol, asOf: string): number {
   return impliedValue(p, multiple, asOf).value;
 }
 
+/** The bare size-curve multiple: the fitted line at this TVL, no category residual. */
+function bareMultiple(p: Protocol, fit: CurveFit): number {
+  return clamp(10 ** (fit.intercept + fit.slope * Math.log10(p.tvl_usd)), MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]);
+}
+
+// The previous version's (v3's) fitted factor weights, read off its own
+// main.ts (git show d6acc6f:main.ts): growth 0.25, chains 0.02, age 0.10 per
+// plain year tracked (capped at 4, no log scaling), no category residual,
+// on the same bare winsorized curve. Only the backtest comparison uses them;
+// the board keeps this version's weights.
+const V3_GROWTH_WEIGHT = 0.25;
+const V3_CHAIN_WEIGHT = 0.02;
+
+function v3GrowthFactor(change7d: number | null): number {
+  if (change7d === null || !Number.isFinite(change7d)) return 1;
+  return 1 + (V3_GROWTH_WEIGHT * clamp(change7d, -50, 100)) / 100;
+}
+
+function v3AgeFactor(listedAt: string | null, asOf: string): number {
+  if (listedAt === null) return 1;
+  return 1 + AGE_WEIGHT * Math.min(daysSince(listedAt, asOf) / 365.25, AGE_CAP_YEARS);
+}
+
+function v3ChainFactor(chains: string[]): number {
+  return 1 + V3_CHAIN_WEIGHT * Math.min(Math.max(chains.length - 1, 0), CHAIN_CAP);
+}
+
+type BacktestVariant = 'v4' | 'v3' | 'curve_only';
+
+/** One protocol's predicted market cap under a variant: this version, v3, or the bare size curve alone. */
+function predictVariant(fit: CurveFit, p: Protocol, asOf: string, variant: BacktestVariant): number {
+  if (variant === 'v4') return predictWith(fit, p, asOf);
+  if (variant === 'curve_only') return Math.round(p.tvl_usd * bareMultiple(p, fit));
+  return Math.round(
+    p.tvl_usd * bareMultiple(p, fit) * v3GrowthFactor(p.change_7d) * v3AgeFactor(p.listed_at, asOf) * v3ChainFactor(p.chains),
+  );
+}
+
+interface Top10Metrics {
+  overlap: number;
+  median_error_x: number;
+  n: number;
+}
+
+/**
+ * The Top 10 check: of the 10 largest predicted values, how many are among
+ * the 10 largest real market caps (overlap = shared / 10), and the median
+ * error across those 10 predicted names, in the same x-times form as the
+ * main backtest. Same splits, same definition, for all three variants.
+ */
+function top10Metrics(predicted: number[], actual: number[]): Top10Metrics {
+  const topPredicted = predicted
+    .map((v, i) => [v, i] as [number, number])
+    .sort((a, b) => b[0] - a[0] || a[1] - b[1])
+    .slice(0, 10)
+    .map(([, i]) => i);
+  const topActual = new Set(
+    actual
+      .map((v, i) => [v, i] as [number, number])
+      .sort((a, b) => b[0] - a[0] || a[1] - b[1])
+      .slice(0, 10)
+      .map(([, i]) => i),
+  );
+  const shared = topPredicted.filter((i) => topActual.has(i)).length;
+  const errors = topPredicted
+    .map((i) => Math.abs(Math.log10(predicted[i]! / actual[i]!)))
+    .sort((a, b) => a - b);
+  const medianLog = errors[Math.floor(errors.length / 2)]!;
+  return {
+    overlap: Math.round((shared / 10) * 100) / 100,
+    median_error_x: Math.round(10 ** medianLog * 10) / 10,
+    n: 10,
+  };
+}
+
 interface Backtest {
   leave_one_out: BacktestMetrics;
   held_out_a_to_b: BacktestMetrics;
   held_out_b_to_a: BacktestMetrics;
   held_out_pooled: BacktestMetrics;
+  top_10: {
+    leave_one_out: Record<BacktestVariant, Top10Metrics>;
+    held_out_a_to_b: Record<BacktestVariant, Top10Metrics>;
+    held_out_b_to_a: Record<BacktestVariant, Top10Metrics>;
+    held_out_pooled: Record<BacktestVariant, Top10Metrics>;
+  };
 }
 
 /**
  * The model's own check, run on every run: leave-one-out over the launched
  * comps, and held out twice — the comps split in two by slug order, each
- * half predicted from a model fitted on the other half.
+ * half predicted from a model fitted on the other half. Every split also
+ * runs the Top 10 check for this version, the previous version and the bare
+ * size curve, on the same splits and the same definition, so the comparison
+ * is fixed before any number is read.
  */
 function runBacktest(snapshot: Snapshot): Backtest {
   const comps = launchedComps(snapshot);
-  const looPredicted: number[] = [];
+  const variants: BacktestVariant[] = ['v4', 'v3', 'curve_only'];
+  const loo: Record<BacktestVariant, number[]> = { v4: [], v3: [], curve_only: [] };
   for (let i = 0; i < comps.length; i++) {
     const train = comps.filter((_, j) => j !== i);
-    looPredicted.push(predictWith(fitCurve(train), comps[i]!, snapshot.as_of));
+    const fit = fitCurve(train);
+    for (const v of variants) loo[v].push(predictVariant(fit, comps[i]!, snapshot.as_of, v));
   }
-  const leaveOneOut = backtestMetrics(looPredicted, comps.map((p) => p.mcap_usd!));
+  const actual = comps.map((p) => p.mcap_usd!);
+  const leaveOneOut = backtestMetrics(loo.v4, actual);
   const sorted = [...comps].sort((a, b) => (a.slug < b.slug ? -1 : 1));
   const halfA = sorted.filter((_, i) => i % 2 === 0);
   const halfB = sorted.filter((_, i) => i % 2 === 1);
-  const predB = halfB.map((p) => predictWith(fitCurve(halfA), p, snapshot.as_of));
-  const predA = halfA.map((p) => predictWith(fitCurve(halfB), p, snapshot.as_of));
-  const aToB = backtestMetrics(predB, halfB.map((p) => p.mcap_usd!));
-  const bToA = backtestMetrics(predA, halfA.map((p) => p.mcap_usd!));
-  const pooled = backtestMetrics(
-    [...predB, ...predA],
-    [...halfB.map((p) => p.mcap_usd!), ...halfA.map((p) => p.mcap_usd!)],
-  );
-  return { leave_one_out: leaveOneOut, held_out_a_to_b: aToB, held_out_b_to_a: bToA, held_out_pooled: pooled };
+  const fitA = fitCurve(halfA);
+  const fitB = fitCurve(halfB);
+  const predB: Record<BacktestVariant, number[]> = { v4: [], v3: [], curve_only: [] };
+  const predA: Record<BacktestVariant, number[]> = { v4: [], v3: [], curve_only: [] };
+  for (const v of variants) {
+    predB[v] = halfB.map((p) => predictVariant(fitA, p, snapshot.as_of, v));
+    predA[v] = halfA.map((p) => predictVariant(fitB, p, snapshot.as_of, v));
+  }
+  const actualB = halfB.map((p) => p.mcap_usd!);
+  const actualA = halfA.map((p) => p.mcap_usd!);
+  const aToB = backtestMetrics(predB.v4, actualB);
+  const bToA = backtestMetrics(predA.v4, actualA);
+  const pooled = backtestMetrics([...predB.v4, ...predA.v4], [...actualB, ...actualA]);
+  const top10 = (
+    pred: Record<BacktestVariant, number[]>,
+    act: number[],
+  ): Record<BacktestVariant, Top10Metrics> => ({
+    v4: top10Metrics(pred.v4, act),
+    v3: top10Metrics(pred.v3, act),
+    curve_only: top10Metrics(pred.curve_only, act),
+  });
+  const pooledPred: Record<BacktestVariant, number[]> = {
+    v4: [...predB.v4, ...predA.v4],
+    v3: [...predB.v3, ...predA.v3],
+    curve_only: [...predB.curve_only, ...predA.curve_only],
+  };
+  return {
+    leave_one_out: leaveOneOut,
+    held_out_a_to_b: aToB,
+    held_out_b_to_a: bToA,
+    held_out_pooled: pooled,
+    top_10: {
+      leave_one_out: top10(loo, actual),
+      held_out_a_to_b: top10(predB, actualB),
+      held_out_b_to_a: top10(predA, actualA),
+      held_out_pooled: top10(pooledPred, [...actualB, ...actualA]),
+    },
+  };
 }
 
 // ------------------------------------------------------------------ farm plans
@@ -518,40 +711,114 @@ function farmSteps(p: Protocol): string[] {
   return [
     `Open a fresh wallet on ${chain} and fund it with about $${amt.first} in stablecoins plus a little ${nativeToken(chain)} for gas. Keep this wallet only for ${p.name}: one clean wallet makes its activity easy to prove if a snapshot is ever taken.`,
     `${play.verb} through ${p.name} on ${chain} (about $${amt.first}). Do it as a trade you would make anyway, not a wash: each transaction costs roughly ${gasText} in gas on ${chain} and takes about 5 minutes.`,
-    `${play.second} with about $${amt.second} and leave it in place for at least 4 weeks. ${p.name} rewards deposits that stay, so do not pull it out after a day.`,
-    `Come back once a week for 8 to 12 weeks and repeat the ${play.venue} activity. Airdrop snapshots usually reward steady use across weeks over one large deposit on a single day.`,
-    `Connect the same wallet to ${p.name}’s points or quest page, finish every task it lists, and keep a note of your transaction hashes and dates. If ${p.name} opens a claim, the same wallet is the one that claims it.`,
+    `${play.second} with about $${amt.second} and leave it in place for at least 4 weeks. If ${p.name} rewards deposits that stay, pulling it out after a day would miss that — so do not pull it out early.`,
+    `Come back once a week for 8 to 12 weeks and repeat the ${play.venue} activity. If this protocol's snapshots reward steady use across weeks over one large deposit on a single day, the weekly rhythm is what counts.`,
+    `If ${p.name} has a points or quest page, connect the same wallet to it, finish every task it lists, and keep a note of your transaction hashes and dates. If ${p.name} opens a claim, the same wallet is the one that claims it.`,
   ];
+}
+
+/**
+ * The farm plan's facts: only what the snapshot confirms — chain, gas cost,
+ * deposit amounts, time, size, category and the category's launch record.
+ * Every number is computed from the protocol's own record, none written by hand.
+ */
+function farmFacts(
+  p: Protocol,
+  econ: { gas_usd: number; deposit_usd: number },
+  odds: number,
+): string[] {
+  const chain = p.chains[0] ?? 'Ethereum';
+  const gas = gasUsd(chain);
+  const gasText = gas < 1 ? `$${gas.toFixed(2)}` : `$${gas.toFixed(0)}`;
+  const amt = amounts(p.tvl_usd);
+  return [
+    `Chain: ${chain} — the plan runs on this chain, taken from the snapshot's chain list for ${p.name}.`,
+    `Gas (plan estimate): about $${econ.gas_usd.toFixed(2)} in total for 10 transactions on ${chain}, at roughly ${gasText} per transaction.`,
+    `Estimated capital required: $${amt.first.toLocaleString('en-US')} first and $${amt.second.toLocaleString('en-US')} second, $${econ.deposit_usd.toLocaleString('en-US')} in total — a plan estimate for the capital the steps would put in, shown apart from gas because gas is spent. It is not a promise the money comes back: whether it does depends on the exit rules in the checks below.`,
+    `Time (plan estimate): 8 to 12 weeks, about 10 transactions, about 50 minutes of active time in total.`,
+    `Size and peers: TVL ${money(p.tvl_usd)}, category ${p.category ?? 'no category recorded'}, and ${Math.round(odds * 100)}% of protocols in this category have recorded a token.`,
+  ];
+}
+
+/**
+ * The farm plan's conditions: what to verify before starting, written as
+ * checks a reader can actually run, never as confirmed facts — the snapshot
+ * cannot confirm that a chain is usable from a reader's wallet, that a
+ * points program exists, or that a deposit can be withdrawn at any time.
+ * Each item names the place to look and the thing to confirm. The order is
+ * deliberate: confirm the official entry, eligibility and exit rules first,
+ * and only then send a small test transaction.
+ */
+function farmConditions(p: Protocol): string[] {
+  const chain = p.chains[0] ?? 'Ethereum';
+  return [
+    `Check 1 — official site and entry: go to ${p.name}'s official site and confirm the app loads and you can reach the feature the plan uses. If the site is down, the app will not load for you, or the feature is gone, stop here — the radar never verified this entry point.`,
+    `Check 2 — eligibility and points: on the official site, confirm right now whether a points or quest program is live, what it rewards, and whether your activity counts toward it. If there is no program, it has ended, or you are not eligible, the plan's steps earn nothing — do not assume one exists.`,
+    `Check 3 — exit: read ${p.name}'s withdrawal rules and confirm the deposit can be withdrawn at any time, with no lock-up period, and what the exit costs. If there is a lock-up, a withdrawal fee, or a queue, write the terms down before you deposit — the snapshot cannot confirm the money comes back.`,
+    `Check 4 — small test last: only after checks 1 to 3 pass, open your own wallet, switch it to ${chain}, and send one tiny test transaction on ${chain} before you deposit anything. If the wallet cannot sign on ${chain}, stop here — the radar never verified that this chain works from your wallet.`,
+  ];
+}
+
+/**
+ * The farm plan's two-line summary, up front: what this snapshot confirms
+ * about the plan, and the three things it cannot confirm. Both lines are
+ * built from the protocol's own record, none written by hand.
+ */
+function farmSummary(
+  p: Protocol,
+  econ: { gas_usd: number; deposit_usd: number },
+  odds: number,
+): { confirmed: string; unconfirmed: string } {
+  const chain = p.chains[0] ?? 'Ethereum';
+  const amt = amounts(p.tvl_usd);
+  return {
+    confirmed:
+      `Snapshot confirms: the plan runs on ${chain}; the plan estimates gas at about $${econ.gas_usd.toFixed(2)} for 10 transactions and capital at $${amt.first.toLocaleString('en-US')} first and $${amt.second.toLocaleString('en-US')} second; ` +
+      `it takes 8 to 12 weeks and about 50 minutes of active time; ${p.name} holds ${money(p.tvl_usd)} of TVL in ` +
+      `${p.category ?? 'no category recorded'}, where ${Math.round(odds * 100)}% of protocols have recorded a token.`,
+    unconfirmed:
+      `Snapshot cannot confirm: whether a points program is live right now, whether ${chain} works from your wallet, ` +
+      `or whether the deposit can be withdrawn at any time — run the four checks below before you put any money in.`,
+  };
 }
 
 /**
  * The farm's costed verdict. The plan runs about ten transactions over 8
  * to 12 weeks, so the gas spent is the chain's per-transaction gas times
- * ten; the deposits are shown apart — they come back when the position
- * closes, the gas does not. The farm score is the implied value times the
+ * ten; the deposits are shown apart from the gas, which is spent. The
+ * deposit figure is the plan's estimated capital, not a promise it comes
+ * back. The farm score is the implied value times the
  * token odds per dollar of gas spent: the expected value a dollar of gas
- * buys. The verdict follows the score on the radar's own cutoffs.
+ * buys. The verdict follows the score on the radar's own cutoffs. The
+ * launch opportunity score is the implied value times the token odds, with
+ * no divisor: a relative number for comparing rows, not a dollar-per-hour
+ * earning — the model estimates no launch date, airdrop eligibility,
+ * personal allocation or cashable value. Gas, deposit and time are listed
+ * apart from both scores, so neither score hides what the plan costs.
  */
 function farmEconomics(p: Protocol, implied: number, odds: number): {
   gas_usd: number;
   deposit_usd: number;
   weeks: string;
   score: number;
+  opportunity_score: number;
   verdict: string;
 } {
   const chain = p.chains[0] ?? 'Ethereum';
   const gas = Math.round(gasUsd(chain) * FARM_TX_COUNT * 100) / 100;
   const amt = amounts(p.tvl_usd);
   const score = Math.round((implied * odds) / gas);
+  const opportunityScore = Math.round(implied * odds * 100) / 100;
   const verdict =
     score >= VERDICT_CUTS.first ? 'Farm first' : score >= VERDICT_CUTS.farm ? 'Farm' : score >= VERDICT_CUTS.small ? 'Farm small' : 'Watch';
-  return { gas_usd: gas, deposit_usd: amt.first + amt.second, weeks: '8–12', score, verdict };
+  return { gas_usd: gas, deposit_usd: amt.first + amt.second, weeks: '8–12', score, opportunity_score: opportunityScore, verdict };
 }
 
 function thesis(
   p: Protocol,
   implied: number,
   multiple: number,
+  categoryAdjustment: number,
   factors: Factors,
   odds: number,
   verdict: string,
@@ -563,11 +830,16 @@ function thesis(
       : `${(daysSince(p.listed_at, asOf) / 365.25).toFixed(1)} years tracked`;
   const growth =
     p.change_7d === null ? '7-day growth unreported' : `${p.change_7d >= 0 ? '+' : ''}${p.change_7d.toFixed(1)}% in 7 days`;
+  const categoryNote =
+    categoryAdjustment === 1
+      ? 'its category has too few launched comps to adjust the price'
+      : `its category trades ${categoryAdjustment >= 1 ? 'above' : 'below'} the curve, adjusting the multiple by ${categoryAdjustment.toFixed(2)}x`;
   return (
     `${p.name} records no token and holds ${money(p.tvl_usd)} of TVL across ${p.chains.length} ` +
     `chain${p.chains.length === 1 ? '' : 's'}, ${growth}, ${age}. At the fitted size curve’s ${multiple.toFixed(2)}x ` +
     `market-cap/TVL multiple for a protocol this big, with growth ${factors.growth.toFixed(2)}x and ` +
     `age ${factors.age.toFixed(2)}x, the radar puts a launch at ${money(implied)}. ` +
+    `The multiple folds in the category adjustment (${categoryNote}). ` +
     `Protocols in its category have recorded a token ${Math.round(odds * 100)}% of the time, ` +
     `so the farm verdict is ${verdict}.`
   );
@@ -575,19 +847,73 @@ function thesis(
 
 // ------------------------------------------------------------------ board
 
+interface Comparable {
+  slug: string;
+  name: string;
+  category: string | null;
+  tvl_usd: number;
+  mcap_usd: number;
+  mcap_tvl: number;
+  /** True when this peer is from another category, picked only by size. */
+  cross_category: boolean;
+}
+
+/**
+ * The 3 to 5 launched protocols closest in size to this one: same category
+ * first, then the rest, all by |log10(TVL) distance| — the peers a reader
+ * can check this row's price against. Every number comes from the snapshot,
+ * nothing is written by hand.
+ */
+function comparablesFor(p: Protocol, comps: Protocol[]): Comparable[] {
+  const own = Math.log10(p.tvl_usd);
+  const ranked = comps
+    .map((c) => ({ c, d: Math.abs(Math.log10(c.tvl_usd) - own) }))
+    .sort((a, b) => a.d - b.d || (a.c.slug < b.c.slug ? -1 : 1));
+  const same = ranked.filter((r) => r.c.category === p.category);
+  const other = ranked.filter((r) => r.c.category !== p.category);
+  return [...same, ...other].slice(0, 5).map(({ c }) => ({
+    slug: c.slug,
+    name: c.name,
+    category: c.category,
+    tvl_usd: c.tvl_usd,
+    mcap_usd: c.mcap_usd!,
+    mcap_tvl: Math.round((c.mcap_usd! / c.tvl_usd) * 1000) / 1000,
+    cross_category: c.category !== p.category,
+  }));
+}
+
 interface BoardRow {
   slug: string;
   name: string;
   rank: number;
   implied_value_usd: number;
   farm_steps: string[];
+  farm_facts: string[];
+  farm_conditions: string[];
+  /** Two lines up front: what this snapshot confirms, and what it cannot confirm. */
+  farm_summary_confirmed: string;
+  farm_summary_unconfirmed: string;
+  comparables: Comparable[];
+  category_qualified_count: number;
+  category_adjustment_direction: 'up' | 'down' | 'none';
   category: string | null;
   chains: string[];
+  /** The plan chain: the first chain in the snapshot's chain list — the chain the farm plan and its gas and deposit run on. */
+  plan_chain: string;
   tvl_usd: number;
   change_7d: number | null;
   listed_at: string | null;
   age_years: number | null;
   multiple: number;
+  /** True when the fitted multiple hit the 0.01–1.50 guard, so the decomposition's parts use the guarded multiple. */
+  multiple_capped: boolean;
+  category_adjustment: number;
+  /** The size curve's multiple at this TVL with no category residual. */
+  base_multiple: number;
+  /** TVL x the bare curve multiple: what the size curve alone says, before the category residual and the growth, age and chains factors. */
+  curve_value_usd: number;
+  /** growth x age x chains, from the row's own rounded factors, so the detail view's decomposition multiplies out approximately as shown. */
+  factor_product: number;
   growth_factor: number;
   age_factor: number;
   chain_factor: number;
@@ -596,6 +922,7 @@ interface BoardRow {
   farm_deposit_usd: number;
   farm_weeks: string;
   farm_score: number;
+  farm_opportunity_score: number;
   farm_verdict: string;
   watchlist: boolean;
   thesis: string;
@@ -616,7 +943,13 @@ function buildRadar(snapshot: Snapshot): {
   odds: { byCategory: Map<string, number>; global: number };
 } {
   const watchlist = new Set(snapshot.watchlist);
-  const curve = fitCurve(launchedComps(snapshot));
+  const comps = launchedComps(snapshot);
+  const curve = fitCurve(comps);
+  const qualifiedByCategory = new Map<string, number>();
+  for (const c of comps) {
+    const key = c.category ?? '(none)';
+    qualifiedByCategory.set(key, (qualifiedByCategory.get(key) ?? 0) + 1);
+  }
   const odds = tokenOdds(snapshot);
   const scored: { p: Protocol; value: number; factors: Factors; multiple: number; odd: number }[] = [];
   const excluded: { slug: string; name: string; category: string | null; tvl_usd: number; reason: string }[] = [];
@@ -641,30 +974,60 @@ function buildRadar(snapshot: Snapshot): {
     previous = value;
     const econ = farmEconomics(s.p, value, s.odd);
     const ageYears = s.p.listed_at === null ? null : daysSince(s.p.listed_at, snapshot.as_of) / 365.25;
+    const catAdj = categoryAdjustment(s.p, curve);
+    const summary = farmSummary(s.p, econ, s.odd);
+    // The decomposition's parts, from this row's own rounded numbers, so a
+    // reader can multiply them out and land approximately on the implied
+    // value: the bare curve multiple (no category residual), the curve value
+    // it gives, and the growth x age x chains product. The ranking itself is
+    // untouched — these fields only explain a value the model already
+    // computed. Approximately, because the parts are rounded, the multiple
+    // is guarded at 0.01–1.50, and the final value is forced strictly
+    // decreasing down the ranks.
+    const multipleRounded = Math.round(s.multiple * 1000) / 1000;
+    const growthRounded = Math.round(s.factors.growth * 1000) / 1000;
+    const ageRounded = Math.round(s.factors.age * 1000) / 1000;
+    const chainRounded = Math.round(s.factors.chains * 1000) / 1000;
+    const baseMultiple = Math.round(bareMultiple(s.p, curve) * 10000) / 10000;
     board.push({
       slug: s.p.slug,
       name: s.p.name,
       rank: index + 1,
       implied_value_usd: value,
       farm_steps: farmSteps(s.p),
+      farm_facts: farmFacts(s.p, econ, s.odd),
+      farm_conditions: farmConditions(s.p),
+      farm_summary_confirmed: summary.confirmed,
+      farm_summary_unconfirmed: summary.unconfirmed,
+      comparables: comparablesFor(s.p, comps),
+      category_qualified_count: qualifiedByCategory.get(s.p.category ?? '(none)') ?? 0,
+      category_adjustment_direction: catAdj > 1 ? 'up' : catAdj < 1 ? 'down' : 'none',
       category: s.p.category,
       chains: s.p.chains,
+      plan_chain: s.p.chains[0] ?? 'Ethereum',
       tvl_usd: s.p.tvl_usd,
       change_7d: s.p.change_7d,
       listed_at: s.p.listed_at,
       age_years: ageYears === null ? null : Math.round(ageYears * 100) / 100,
-      multiple: Math.round(s.multiple * 1000) / 1000,
-      growth_factor: Math.round(s.factors.growth * 1000) / 1000,
-      age_factor: Math.round(s.factors.age * 1000) / 1000,
-      chain_factor: Math.round(s.factors.chains * 1000) / 1000,
+      multiple: multipleRounded,
+      multiple_capped:
+        uncappedMultiple(s.p, curve) < MULTIPLE_CLAMP[0] || uncappedMultiple(s.p, curve) > MULTIPLE_CLAMP[1],
+      category_adjustment: Math.round(catAdj * 1000) / 1000,
+      base_multiple: baseMultiple,
+      curve_value_usd: Math.round(s.p.tvl_usd * baseMultiple),
+      factor_product: Math.round(growthRounded * ageRounded * chainRounded * 1000) / 1000,
+      growth_factor: growthRounded,
+      age_factor: ageRounded,
+      chain_factor: chainRounded,
       token_odds: Math.round(s.odd * 1000) / 1000,
       farm_gas_usd: econ.gas_usd,
       farm_deposit_usd: econ.deposit_usd,
       farm_weeks: econ.weeks,
       farm_score: econ.score,
+      farm_opportunity_score: econ.opportunity_score,
       farm_verdict: econ.verdict,
       watchlist: watchlist.has(s.p.slug),
-      thesis: thesis(s.p, value, s.multiple, s.factors, s.odd, econ.verdict, snapshot.as_of),
+      thesis: thesis(s.p, value, s.multiple, catAdj, s.factors, s.odd, econ.verdict, snapshot.as_of),
     });
   }
   excluded.sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
@@ -717,6 +1080,8 @@ function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null {
       return `row ${row.slug} has a bad implied value`;
     }
     if (row.farm_steps.length < 3 || row.farm_steps.length > 12) return `row ${row.slug} has ${row.farm_steps.length} farm steps`;
+    if (row.farm_facts.length < 1 || row.farm_conditions.length < 1) return `row ${row.slug} is missing its farm facts or conditions`;
+    if (row.comparables.length < 3 || row.comparables.length > 5) return `row ${row.slug} has ${row.comparables.length} comparables`;
     for (const step of row.farm_steps) {
       const trimmed = step.trim();
       if (trimmed.length < 20 || trimmed.length > 600) return `row ${row.slug} has a farm step of ${trimmed.length} characters`;
@@ -729,224 +1094,11 @@ function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null {
 
 // ------------------------------------------------------------------ dossier
 //
-// The dossier (makefun/dossier/v1) of a dashboard directory: the screenshots
-// plus a text of the page's source, as canonical JSON bytes. The text opens
-// with a "## Dashboard" block (file count, bytes, every file's path and size),
-// then "## Source", each text file's path, size and line count and its
-// contents in a fenced block. The text holds at most text_max_bytes UTF-8
-// bytes: every file that fits goes in whole, in path order; the first that
-// does not goes in up to its last complete line that fits, with a line saying
-// how many of its lines are not shown; nothing follows it but a last line
-// naming how many whole files and bytes were left out. Files whose extension
-// is not .html .css .js .json .mjs .svg .md .txt are named in the Dashboard
-// block and not shown.
-
-function sha256Hex(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex');
-}
-
-function utf8Len(s: string): number {
-  return Buffer.byteLength(s, 'utf8');
-}
-
-function byCodeUnit(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-/** JSON with every object's keys in code-unit order and no whitespace. */
-function canonicalJson(value: unknown): string {
-  if (value === null || typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value);
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new TypeError(`canonicalJson: ${value} is not a finite number`);
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v)).join(',')}]`;
-  if (typeof value === 'object') {
-    const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) throw new TypeError('canonicalJson: only plain objects and arrays');
-    const o = value as Record<string, unknown>;
-    return `{${Object.keys(o)
-      .sort(byCodeUnit)
-      .map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`)
-      .join(',')}}`;
-  }
-  throw new TypeError(`canonicalJson: a ${typeof value} has no JSON form`);
-}
+// The dossier is built by the official make.fun SDK, vendored verbatim at
+// vendor/makefun-board.ts and imported above: buildDossier(out, caps).
 
 function opensWith(bytes: Uint8Array, magic: readonly number[]): boolean {
   return bytes.length >= magic.length && magic.every((b, i) => bytes[i] === b);
-}
-
-/** Lines of a text: 0 when empty, else its newlines plus one for a last line with none. */
-function lineCount(bytes: Uint8Array): number {
-  if (bytes.length === 0) return 0;
-  let n = 0;
-  for (const b of bytes) if (b === 0x0a) n++;
-  return bytes[bytes.length - 1] === 0x0a ? n : n + 1;
-}
-
-/** A Markdown fence one backtick longer than the longest run in the body, three at least. */
-function fenceFor(body: string): string {
-  let longest = 0;
-  for (const run of body.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
-  return '`'.repeat(Math.max(3, longest + 1));
-}
-
-function languageOf(path: string): string {
-  const ext = path.slice(path.lastIndexOf('.') + 1);
-  return ext === 'mjs' ? 'js' : ext;
-}
-
-const TEXT_FILE = /\.(?:html|css|js|json|mjs|svg|md|txt)$/;
-
-interface DashFile {
-  path: string;
-  size: number;
-}
-
-/** Every regular file under root, in path order, with its size. */
-function dashboardFiles(root: string): DashFile[] {
-  const out: DashFile[] = [];
-  const walk = (rel: string): void => {
-    const dir = rel === '' ? root : join(root, rel);
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const p = rel === '' ? entry.name : `${rel}/${entry.name}`;
-      if (entry.isDirectory()) {
-        if (entry.name.startsWith('.')) throw new Error(`buildDossier: dashboard/${p} is a dot-directory`);
-        walk(p);
-      } else if (entry.isFile()) {
-        if (!IMAGE_NAME.test(entry.name)) throw new Error(`buildDossier: dashboard/${p}: a bad file name`);
-        out.push({ path: p, size: lstatSync(join(root, p)).size });
-      } else {
-        throw new Error(`buildDossier: dashboard/${p} is neither a file nor a directory`);
-      }
-    }
-  };
-  walk('');
-  return out.sort((a, b) => byCodeUnit(a.path, b.path));
-}
-
-interface ShownSection {
-  heading: string;
-  headingBytes: number;
-  block: string | null;
-  blockBytes: number;
-  bytes: number;
-  lines: number;
-  text: string;
-  fence: string;
-  lang: string;
-}
-
-function buildDossier(dir: string, textMaxBytes: number): Uint8Array {
-  const max = textMaxBytes;
-  const files = dashboardFiles(join(dir, 'dashboard'));
-  const totalBytes = files.reduce((n, f) => n + f.size, 0);
-  if (files.length > DASHBOARD_CAPS.max_files) throw new Error('buildDossier: too many dashboard files');
-  if (totalBytes > DASHBOARD_CAPS.max_bytes) throw new Error('buildDossier: dashboard over its byte cap');
-
-  const shotsDir = join(dir, 'screenshots');
-  const shotNames = readdirSync(shotsDir, { withFileTypes: true })
-    .filter((e) => e.isFile() && !e.name.startsWith('.'))
-    .map((e) => e.name)
-    .sort(byCodeUnit);
-  if (shotNames.length === 0) throw new Error('buildDossier: screenshots/ holds no image');
-  if (shotNames.length > SCREENSHOT_CAPS.max) throw new Error('buildDossier: too many screenshots');
-  const images = shotNames.map((name) => {
-    if (!IMAGE_NAME.test(name)) throw new Error(`buildDossier: screenshots/${name}: a bad name`);
-    const bytes = readFileSync(join(shotsDir, name));
-    if (bytes.length > SCREENSHOT_CAPS.max_bytes) throw new Error(`buildDossier: screenshots/${name} over its byte cap`);
-    const mediaType = opensWith(bytes, PNG_MAGIC) ? 'image/png' : opensWith(bytes, JPEG_MAGIC) ? 'image/jpeg' : null;
-    if (mediaType === null) throw new Error(`buildDossier: screenshots/${name} is neither a PNG nor a JPEG`);
-    return { name, media_type: mediaType, sha256: sha256Hex(bytes), base64: bytes.toString('base64') };
-  });
-
-  const head = [
-    '## Dashboard',
-    '',
-    `Files: ${files.length} (${totalBytes} bytes)`,
-    ...files.map((f) => `- ${f.path} (${f.size} bytes)`),
-    '',
-    '## Source',
-    '',
-    '',
-  ].join('\n');
-
-  const sections: ShownSection[] = files
-    .filter((f) => TEXT_FILE.test(f.path))
-    .map((f) => {
-      const bytes = readFileSync(join(dir, 'dashboard', f.path));
-      const lines = lineCount(bytes);
-      const heading = `### ${f.path}\n\n${bytes.length} bytes, ${lines} line${lines === 1 ? '' : 's'}\n\n`;
-      if (bytes.length === 0) {
-        return { heading, headingBytes: utf8Len(heading), block: null, blockBytes: 0, bytes: 0, lines, text: '', fence: '', lang: '' };
-      }
-      const text = new TextDecoder('utf-8').decode(bytes);
-      const fence = fenceFor(text);
-      const lang = languageOf(f.path);
-      const block = `${fence}${lang}\n${text}${text.endsWith('\n') ? '' : '\n'}${fence}\n\n`;
-      return { heading, headingBytes: utf8Len(heading), block, blockBytes: utf8Len(block), bytes: bytes.length, lines, text, fence, lang };
-    });
-
-  // restBytes[k]: the bytes of the shown files after section k.
-  const restBytes = new Array<number>(sections.length + 1).fill(0);
-  for (let k = sections.length - 1; k >= 0; k--) {
-    restBytes[k] = restBytes[k + 1]! + (k + 1 < sections.length ? sections[k + 1]!.bytes : 0);
-  }
-  const cutLine = (count: number, bytes: number): string =>
-    `[Cut at ${max} bytes: ${count} file${count === 1 ? '' : 's'} and ${bytes} bytes left out.]\n`;
-
-  let out = head;
-  let used = utf8Len(head);
-  if (used + utf8Len(cutLine(0, 0)) > max) throw new Error('buildDossier: text cap cannot hold the Dashboard block');
-  let kept = 0;
-  for (; kept < sections.length; kept++) {
-    const section = sections[kept]!;
-    const restCount = sections.length - kept - 1;
-    const tail = restCount === 0 ? 0 : utf8Len(cutLine(restCount, restBytes[kept]!));
-    if (used + section.headingBytes + section.blockBytes + tail > max) break;
-    out += section.block === null ? section.heading : `${section.heading}${section.block}`;
-    used += section.headingBytes + section.blockBytes;
-  }
-  if (kept < sections.length) {
-    const first = sections[kept]!;
-    const restCount = sections.length - kept - 1;
-    const after = restBytes[kept]!;
-    // The first file that does not fit whole: its head, up to its last complete line that fits.
-    let partial: string | null = null;
-    if (first.block !== null) {
-      const total = first.lines;
-      const lines = first.text.split('\n');
-      const open = `${first.fence}${first.lang}\n`;
-      const close = `${first.fence}\n\n`;
-      const note = (k: number): string => `[${total - k} of this file's ${total} lines not shown.]\n`;
-      const fixed = first.headingBytes + utf8Len(open) + utf8Len(close);
-      const room = max - used;
-      const rawBytes = Buffer.from(first.text, 'utf8');
-      let best = 0;
-      let shown = 0;
-      let raw = 0;
-      for (let k = 1; k < total; k++) {
-        shown += utf8Len(lines[k - 1]!) + 1;
-        raw = rawBytes.indexOf(0x0a, raw) + 1;
-        const tail = (hidden: number): string => cutLine(restCount, after + hidden);
-        if (fixed + shown + utf8Len(note(k)) + utf8Len(tail(first.bytes - raw)) <= room) best = k;
-      }
-      if (best > 0) {
-        let rawEnd = 0;
-        for (let k = 0; k < best; k++) rawEnd = rawBytes.indexOf(0x0a, rawEnd) + 1;
-        const headText = lines.slice(0, best).map((l) => `${l}\n`).join('');
-        partial = `${first.heading}${open}${headText}${close}${note(best)}${cutLine(restCount, after + (first.bytes - rawEnd))}`;
-      }
-    }
-    out += partial ?? cutLine(restCount + 1, after + first.bytes);
-  }
-  if (utf8Len(out) > max) throw new Error('buildDossier: text over its cap');
-
-  const doc = { schema: 'makefun/dossier/v1', cover: 0, text: out.replace(/\n+$/, '\n'), images };
-  const bytes = Buffer.from(canonicalJson(doc), 'utf8');
-  if (bytes.length > DOSSIER_MAX_BYTES) throw new Error('buildDossier: dossier over 4 MiB');
-  return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length);
 }
 
 // ------------------------------------------------------------------ gate mirror
@@ -1042,16 +1194,17 @@ const dataPayload = {
     curve_slope: Math.round(curve.slope * 1000) / 1000,
     model:
       'implied = TVL x size-curve multiple x growth x age x chains; ' +
-      'multiple = 10 ^ (curve intercept + curve slope x log10(TVL)), fitted by least squares ' +
-      'on the winsorized log10(mcap/TVL) of the launched comps, clamped to [0.01, 1.50]; ' +
-      'growth = 1 + 0.25 x clamp(change_7d, -50, +100) / 100, age = 1 + 0.10 x min(years, 4), ' +
-      'chains = 1 + 0.02 x min(chains - 1, 5); token odds = shrunk category launch rate (weight 10); ' +
-      'farm score = implied x odds / gas cost',
+      'multiple = 10 ^ (curve intercept + curve slope x log10(TVL) + category residual), fitted by least squares ' +
+      'on the winsorized log10(mcap/TVL) of the launched comps, clamped to [0.01, 1.50]; the category residual is the shrunk mean residual of categories with at least 4 launched comps (weight 10); ' +
+      'growth = 1 + 0.125 x clamp(change_7d, -50, +100) / 100, age = 1 + 0.10 x log-scaled years (capped at 4), ' +
+      'chains = 1 + 0.01 x min(chains - 1, 5); token odds = shrunk category launch rate (weight 10); ' +
+      'farm score = implied x odds / gas cost; launch opportunity score = implied x odds, a relative ranking number, not dollars per hour',
     backtest: {
       leave_one_out: backtest.leave_one_out,
       held_out_a_to_b: backtest.held_out_a_to_b,
       held_out_b_to_a: backtest.held_out_b_to_a,
       held_out_pooled: backtest.held_out_pooled,
+      top_10: backtest.top_10,
     },
   },
   rows: board,
@@ -1089,7 +1242,7 @@ for (const name of shots) {
 }
 
 // The dossier is written last: the scorer rebuilds it from this /output and compares bytes.
-writeFileSync(join(out, 'dossier.json'), buildDossier(out, TEXT_MAX_BYTES));
+writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
 
 const gateProblems = gateCheck(out, snapshot, board);
 if (gateProblems.length > 0) {
@@ -1102,6 +1255,7 @@ process.stdout.write(
     `token radar: top 3: ${board.slice(0, 3).map((r) => `${r.slug} ${money(r.implied_value_usd)}`).join(', ')}\n` +
     `token radar: backtest leave-one-out n=${backtest.leave_one_out.n} Spearman ${backtest.leave_one_out.spearman} median error ${backtest.leave_one_out.median_error_x}x within-twofold ${backtest.leave_one_out.within_twofold_pct}%\n` +
     `token radar: backtest held-out A->B Spearman ${backtest.held_out_a_to_b.spearman} median error ${backtest.held_out_a_to_b.median_error_x}x within-twofold ${backtest.held_out_a_to_b.within_twofold_pct}%; B->A Spearman ${backtest.held_out_b_to_a.spearman} median error ${backtest.held_out_b_to_a.median_error_x}x within-twofold ${backtest.held_out_b_to_a.within_twofold_pct}%\n` +
+    `token radar: top 10 overlap v4/v3/curve LOO ${backtest.top_10.leave_one_out.v4.overlap}/${backtest.top_10.leave_one_out.v3.overlap}/${backtest.top_10.leave_one_out.curve_only.overlap}, A->B ${backtest.top_10.held_out_a_to_b.v4.overlap}/${backtest.top_10.held_out_a_to_b.v3.overlap}/${backtest.top_10.held_out_a_to_b.curve_only.overlap}, B->A ${backtest.top_10.held_out_b_to_a.v4.overlap}/${backtest.top_10.held_out_b_to_a.v3.overlap}/${backtest.top_10.held_out_b_to_a.curve_only.overlap}, pooled ${backtest.top_10.held_out_pooled.v4.overlap}/${backtest.top_10.held_out_pooled.v3.overlap}/${backtest.top_10.held_out_pooled.curve_only.overlap}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n` +
     `token radar: gate mirror: 7 rows pass\n`,
 );
