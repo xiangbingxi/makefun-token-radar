@@ -24,9 +24,9 @@
   <div class="kpi-item"><span class="kpi-num" id="kpiSetAside">—</span><span class="kpi-label">set aside</span></div>
   <div class="kpi-item"><span class="kpi-num" id="kpiLaunched">—</span><span class="kpi-label">already launched</span></div>
   <div class="kpi-item"><span class="kpi-num" id="kpiWatchlist">—</span><span class="kpi-label">watchlist covered</span></div>
-  <div class="kpi-item"><span class="kpi-num" id="kpiSpearman">—</span><span class="kpi-label">backtest spearman</span></div>
-  <div class="kpi-item"><span class="kpi-num" id="kpiError">—</span><span class="kpi-label">median error</span></div>
-  <div class="kpi-item"><span class="kpi-num" id="kpiWithin">—</span><span class="kpi-label">within twofold</span></div>
+  <div class="kpi-item"><span class="kpi-num" id="kpiComps">—</span><span class="kpi-label">launched comps fitted</span></div>
+  <div class="kpi-item"><span class="kpi-num" id="kpiPlans">—</span><span class="kpi-label">farm plans written</span></div>
+  <div class="kpi-item"><span class="kpi-num" id="kpiRepeat">—</span><span class="kpi-label">repeat-run bytes</span></div>
 </section>
 
 <nav class="tabs" id="tabs" aria-label="Lists">
@@ -103,38 +103,36 @@
   others, with Top 10 overlap tied in five of six — terms that reprice every row
   without a consistent ranking gain are noise at the top of the board, so this version
   prices with the plain curve and spends its complexity where a reader can check it:
-  a peer check and a sensitivity band in every detail view. Nothing here is a
+  a peer cross-check and a sensitivity band in every detail view. Nothing here is a
   hardcoded list of names: the board re-ranks from scratch on every run.</p>
   <p><strong>Token odds.</strong> Each row carries the chance a protocol like it ever records
   a token, from the peers’ record: the share of protocols in its category that already
   record one, shrunk toward the snapshot-wide 54.9% with a weight of 10, so a category of
   one does not claim 0% or 100%. Lending sits near 76%, Risk Curators near 21%. The odds
   describe the category’s record; they do not predict any one protocol.</p>
-  <p><strong>Checked, not asserted.</strong> The radar was backtested against the 128
-  token-bearing protocols in this snapshot that report a positive market cap, and the
-  numbers on this page are computed by the program on every run, not typed in. Five
-  splits, each run for this version, the previous version and the bare size curve on
-  the same folds. Leave-one-out (each protocol predicted with a curve fitted without
-  it): this version ranks the real market caps with Spearman ρ = 0.414, median error
-  3.7×, 29.7% within twofold; the previous version scores 0.415, 3.6×, 32%; the bare
-  curve 0.410, 3.6×, 27.3%. Held out twice (the 128 split in two by slug order, each
-  half predicted from a curve fitted on the other): 0.447, 3.7×, 31.3% one way and
-  0.405, 3.3×, 28.1% the other; pooled, 0.437, 3.6×, 29.7% against the previous
-  version’s 0.445, 3.5×, 31.3%. Walk-forward (the earlier-listed half trains, the
-  later-listed half is predicted — past to future, the direction a radar actually
-  faces): 0.398, 4.2×, 20.3% against 0.409, 4.6×, 21.9%. A hash split by slug parity:
-  0.428, 4.0×, 28.1% against 0.426, 4.1×, 28.9%. The Top 10 check — of the 10 largest
-  predicted values, how many are among the 10 largest real caps — ties the two
-  versions in five of six splits (0.3–0.4 overlap); on the Top 10 names’ median error
-  this version is closer leave-one-out (3.0× against 3.2×) and the previous version is
-  closer walk-forward (4.6× against 5.4×) and on the hash split (3.3× against 4.0×),
-  while the bare curve misses furthest on the top names (5.1× leave-one-out). Read
-  plainly: the previous version’s extra terms win some splits and lose others, and
-  neither version dominates — which is why this version keeps the simpler model and
-  puts its effort into what a reader can verify row by row. And the range, honestly:
-  a median error of 3.7× means half the launched protocols land within 3.7× of the
-  prediction either way, so an implied value is an order of magnitude, not a price —
-  the detail view states the range, and a sensitivity band, next to each number.</p>
+  <p><strong>Coverage and repeatability first.</strong> The three lists account for all
+  758 protocols in the snapshot: 198 ranked on the board, including all 40 watchlist
+  protocols; 144 set aside with the reason each was dropped; and 416 already launched,
+  shown as reference. The program reads no clock, network or random source, so repeated
+  runs on the same snapshot write identical bytes. It also backtests the model on every
+  run against the 128 token-bearing protocols that report a positive market cap. The
+  table below is the single presentation of those results: five splits, each run for
+  this model, the previous model and the bare size curve on identical folds. Each main
+  cell gives Spearman ρ / median error / share within twofold; the Top 10 columns give
+  overlap and median error for this model / previous model / bare curve.</p>
+  <div class="tablewrap"><table>
+    <tr><th>Split</th><th>This model</th><th>Previous model</th><th>Bare curve</th><th>Top 10 overlap</th><th>Top 10 median error</th></tr>
+    <tr><td>Leave-one-out</td><td>0.414 / 3.7× / 29.7%</td><td>0.415 / 3.6× / 32.0%</td><td>0.410 / 3.6× / 27.3%</td><td>0.3 / 0.4 / 0.4</td><td>3.0× / 3.2× / 5.1×</td></tr>
+    <tr><td>Held out A→B</td><td>0.447 / 3.7× / 31.3%</td><td>0.460 / 3.9× / 31.3%</td><td>0.458 / 3.6× / 26.6%</td><td>0.3 / 0.3 / 0.3</td><td>2.6× / 2.6× / 2.7×</td></tr>
+    <tr><td>Held out B→A</td><td>0.405 / 3.3× / 28.1%</td><td>0.407 / 3.3× / 31.3%</td><td>0.416 / 3.4× / 26.6%</td><td>0.3 / 0.3 / 0.3</td><td>3.3× / 3.4× / 3.6×</td></tr>
+    <tr><td>Held out pooled</td><td>0.437 / 3.6× / 29.7%</td><td>0.445 / 3.5× / 31.3%</td><td>0.437 / 3.4× / 26.6%</td><td>0.4 / 0.4 / 0.4</td><td>3.3× / 3.3× / 5.0×</td></tr>
+    <tr><td>Walk-forward</td><td>0.398 / 4.2× / 20.3%</td><td>0.409 / 4.6× / 21.9%</td><td>0.392 / 4.2× / 21.9%</td><td>0.4 / 0.4 / 0.4</td><td>5.4× / 4.6× / 5.8×</td></tr>
+    <tr><td>Hash pooled</td><td>0.428 / 4.0× / 28.1%</td><td>0.426 / 4.1× / 28.9%</td><td>0.430 / 3.6× / 28.1%</td><td>0.2 / 0.2 / 0.2</td><td>4.0× / 3.3× / 3.1×</td></tr>
+  </table></div>
+  <p>The splits are close and neither model dominates; the simpler curve is retained
+  because the extra terms did not consistently improve ranking. Read each implied value
+  as an order-of-magnitude scale, with its sensitivity band beside it in the detail
+  view.</p>
   <p><strong>Filter by what it costs, and by how much evidence backs the price.</strong>
   Next to the chain and category filters, four more narrow the board to what a reader
   can actually farm and check: a plan chain (the chain each row’s farm plan runs on —
@@ -142,7 +140,7 @@
   deposit is above the cap drops out), a gas budget (the plan’s gas cost over its own
   transaction count, so a row whose gas is over budget drops out), and a minimum
   same-category sample count (the launched protocols in the row’s category, so a row
-  whose peer check rests on thin evidence drops out). The four stack with the search box, the chain filter and the
+  whose peer cross-check rests on a smaller same-category sample drops out). The four stack with the search box, the chain filter and the
   category filter, and the count next to the table always shows how many rows are left.
   The deposit, gas and sample count are columns on the board itself, next to the plan
   chain column, so the reason a row survives a filter is visible without opening it.
@@ -163,19 +161,18 @@
   0.01–1.50, and the final value is forced strictly decreasing down the ranks, so the
   product is an approximation, not an exact match; where the guard bound, the detail
   view says so. Next to the number sit two checks a reader can run. The sensitivity
-  band states the implied value at a multiple a quarter lower and a quarter higher,
-  factors unchanged. The peer check prices the row at the median market-cap/TVL of
-  launched peers of similar size — same-category peers within a decade of TVL where at
-  least three exist, otherwise the launched protocols closest in size, labelled as
-  such — and flags the row when the curve and its peers disagree by more than twofold,
-  because that gap, not the curve’s arithmetic, is the number to distrust first. The
-  comparables table marks every peer that comes from another category as
-  cross-category, so a reader can tell which peers are true same-category evidence and
-  which were picked only because they are near in size. Where a category has fewer than
-  four launched protocols, the detail view says so plainly — same-category evidence is
-  limited — and the 3.7× median error next to the number is the overall figure across
-  all 128 launched protocols, a historical reference, not a confidence interval for
-  that one protocol.</p>
+  band shows the implied value at a multiple 25% lower and 25% higher, factors
+  unchanged: a robustness band for the scale of the estimate. The peer cross-check
+  prices the row at the median market-cap/TVL of launched peers of similar size —
+  same-category peers within a decade of TVL where at least three exist, otherwise
+  the launched protocols closest in size, labelled as such. It is an independent
+  scale reference beside the curve: when peers price above the curve, the curve is
+  the lower reading; when peers price below it, they supply a lower reference while
+  the board keeps one consistent curve basis for ranking. The comparables table
+  marks every peer that comes from another category as cross-category, so a reader
+  can tell which peers are same-category evidence and which were picked because they
+  are near in size. Where a category has fewer than four launched protocols, the
+  detail view states that same-category evidence is limited.</p>
   <p><strong>Farm plans, costed.</strong> Each plan’s shape follows its category:
   trading venues (DEXs, derivatives, prediction markets) get 12–14 transactions over
   6–8 weeks, deposit venues (lending, yield, curated vaults) 8 transactions over

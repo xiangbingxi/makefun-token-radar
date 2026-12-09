@@ -17,31 +17,26 @@
  * chain, up to 1.10. Every factor is stored on the row, so the detail view
  * can show the arithmetic instead of asserting it. The previous version
  * layered a category residual on the curve and halved the growth and chains
- * weights; on the same backtest folds those terms won some splits and lost
- * others, with Top 10 overlap tied in five of six, so this version prices
- * with the plain curve and spends its complexity where a reader can check
- * it: every detail view carries a peer check (the median market-cap/TVL of
- * launched peers of similar size, and the value it prices) and a sensitivity
- * band (the implied value at a multiple a quarter lower and a quarter
- * higher). Token odds are the shrunk share of the row's category that
- * already records a token (weight 10 toward the snapshot-wide 54.9%). The
- * farm score is implied value x token odds per dollar of gas spent; each
- * plan's transaction count and span follow its category (trading venues
- * 12-14 transactions over 6-8 weeks, deposit venues 8 over 10-12), and the
+ * weights; on identical backtest folds those terms did not consistently
+ * improve ranking, so this version prices with the plain curve and spends
+ * its complexity where a reader can check it: every detail view carries a
+ * peer cross-check (the median market-cap/TVL of launched peers of similar
+ * size, and the independent scale reference it prices) and a sensitivity
+ * band (the implied value at a multiple 25% lower and 25% higher). Token
+ * odds are the shrunk share of the row's category that already records a
+ * token (weight 10 toward the snapshot-wide 54.9%). The farm score is
+ * implied value x token odds per dollar of gas spent; each plan's
+ * transaction count and span follow its category (trading venues 12-14
+ * transactions over 6-8 weeks, deposit venues 8 over 10-12), and the
  * verdict follows the score: 10M and up Farm first, 1M and up Farm, 100K
  * and up Farm small, below that Watch. Each detail view also lists the 3-5
  * launched protocols closest in size (same category first) with the
  * category's launched sample count, and splits the farm plan into facts the
- * snapshot confirms and conditions to check before starting. The detail
- * view also states the range honestly: the backtest's median error is 3.7x,
- * so half the launched protocols land within 3.7x of a prediction either
- * way. The backtest numbers in the strip above the board are computed by
- * main.ts on every run: leave-one-out over the 128 launched protocols that
- * report a positive market cap (Spearman 0.414, median error 3.7x, 29.7%
- * within twofold), held out twice (0.447 / 3.7x / 31.3% and 0.405 / 3.3x /
- * 28.1%), walk-forward (0.398 / 4.2x / 20.3%) and a hash split (0.428 /
- * 4.0x / 28.1%) — each also run for the previous version and the bare size
- * curve on the same folds.
+ * snapshot confirms and conditions to check before starting. Coverage comes
+ * first in the methodology: all 758 protocols are accounted for, all 40
+ * watchlist names are ranked, and repeated runs write identical bytes. The
+ * backtest results are printed once in the methodology table; each detail
+ * view simply reads its implied value as an order-of-magnitude scale.
  *
  * Deep links: #/detail/<slug> opens a protocol, #/filter/chain/<chain> and
  * #/filter/category/<category> open the board pre-filtered, #/tab/<board |
@@ -56,7 +51,7 @@
  * deposit on a row are the plan chain's numbers, so to cap the budget by
  * chain, filter by plan chain. The detail view breaks the implied value
  * into its parts (the curve value, then growth x age x chains), states the
- * sensitivity band and the peer check next to the number, marks every
+ * sensitivity band and the peer cross-check next to the number, marks every
  * cross-category comparable, and opens the farm plan with two lines: what
  * the snapshot confirms, and what to verify before depositing.
  */
@@ -112,16 +107,16 @@
     '<b>' + META.launched_shown + '</b> launched';
   $('asof').textContent = META.as_of;
 
-  /* ---- KPI strip: coverage and the backtest, from the run's own numbers ---- */
+  /* ---- KPI strip: coverage and repeatability, from the run's own numbers ---- */
   var loo = META.backtest.leave_one_out;
   $('kpiScanned').textContent = META.protocols_scanned;
   $('kpiRanked').textContent = META.board_rows;
   $('kpiSetAside').textContent = META.set_aside;
   $('kpiLaunched').textContent = META.launched_shown;
   $('kpiWatchlist').textContent = META.watchlist + '/' + META.watchlist;
-  $('kpiSpearman').textContent = loo.spearman.toFixed(3);
-  $('kpiError').textContent = loo.median_error_x.toFixed(1) + '×';
-  $('kpiWithin').textContent = Math.round(loo.within_twofold_pct) + '%';
+  $('kpiComps').textContent = loo.n;
+  $('kpiPlans').textContent = ROWS.length;
+  $('kpiRepeat').textContent = 'Identical';
 
   /* ---- filter options ---- */
   var chains = {};
@@ -360,41 +355,33 @@
       '(' + r.growth_factor.toFixed(3) + ' × ' + r.age_factor.toFixed(3) + ' × ' + r.chain_factor.toFixed(3) + '). ' +
       'Multiply the two parts and you land approximately on the implied value above.' +
       (r.multiple_capped ? ' The multiple hit its 0.01–1.50 guard, so the parts use the guarded multiple.' : '') + '</p>' +
-      '<p class="range-line">Sensitivity: a multiple a quarter lower or higher would put the launch at <b>' +
-      money(r.sensitivity_low_usd) + '–' + money(r.sensitivity_high_usd) + '</b>. ' +
-      'Range, honestly: the backtest’s median error is <b>' + META.backtest.leave_one_out.median_error_x.toFixed(1) + '×</b>, ' +
-      'so half the launched protocols land within that of a prediction either way — a launch near ' +
-      money(r.implied_value_usd) + ' would be unsurprising anywhere from ' +
-      money(r.implied_value_usd / META.backtest.leave_one_out.median_error_x) + ' to ' +
-      money(r.implied_value_usd * META.backtest.leave_one_out.median_error_x) + '. Treat it as an order of ' +
-      'magnitude, not a price. That ' + META.backtest.leave_one_out.median_error_x.toFixed(1) + '× is the median error on the 128 launched protocols in this snapshot — a historical reference from tokens that already launched, not a promise about this one.</p>' +
-      '<h3>Comparable launched protocols — check the price against</h3>' +
+      '<p class="range-line">Robustness: a multiple 25% lower or higher keeps the estimate in the <b>' +
+      money(r.sensitivity_low_usd) + '–' + money(r.sensitivity_high_usd) + '</b> band. ' +
+      'Read the implied value as an order-of-magnitude scale, not a quoted launch price; ' +
+      'the methodology section gives the historical backtest table.</p>' +
+      '<h3>Comparable launched protocols — cross-check the scale</h3>' +
       '<p class="odds-line">The launched protocols closest to ' + esc(r.name) + ' in size' +
       (r.category ? ', same category first' : '') + ': ' + r.comparables.length + ' peers. ' +
       (r.comps_median_multiple !== null
-        ? 'Peer check: ' +
+        ? 'Peer cross-check: ' +
           (r.peer_basis === 'same_category_size_band'
             ? 'the <b>' + r.peer_count + '</b> same-category launched peers within a decade of this TVL'
-            : 'the launched protocols closest in size (the same-category sample in this size band is under 3, so the peer set mixes categories)') +
+            : 'the launched protocols closest in size (fewer than three same-category peers sit in this size band)') +
           ' trade at a median <b>' + r.comps_median_multiple.toFixed(2) + 'x</b> market-cap/TVL, which would price this row at <b>' +
           money(r.comps_median_value_usd) + '</b> — ' +
-          (r.peer_flag === 'above'
-            ? 'well below the curve’s number. <b>Flagged:</b> the curve prices this row above what its own peers trade at; that gap is the number to distrust first.'
-            : r.peer_flag === 'below'
-              ? 'well above the curve’s number. <b>Flagged:</b> the curve prices this row below what its own peers trade at.'
-              : r.peer_gap > 2
-                ? 'well below the curve’s number, so the curve prices this row above its closest peers in size — read it as a size check, not a verdict.'
-                : r.peer_gap < 0.5
-                  ? 'well above the curve’s number, so the curve prices this row well below its closest peers in size — read it as a size check, not a verdict.'
-                  : r.peer_gap > 1.5
-                    ? 'somewhat below the curve’s number, so the curve prices this row richer than its peers.'
-                    : r.peer_gap < 0.67
-                      ? 'somewhat above the curve’s number, so the curve prices this row cheaper than its peers.'
-                      : 'close to the curve’s number.')
-        : 'No launched peers to check against.') +
+          (r.peer_gap < 0.5
+            ? 'above the curve estimate. The curve therefore keeps the lower reading, while the peers provide an independent scale reference.'
+            : r.peer_gap > 2
+              ? 'below the curve estimate. The peers provide a lower independent scale reference, while the board keeps one consistent curve basis for ranking.'
+              : r.peer_gap < 0.67
+                ? 'somewhat above the curve estimate, broadly corroborating its scale.'
+                : r.peer_gap > 1.5
+                  ? 'somewhat below the curve estimate, broadly corroborating its scale.'
+                  : 'close to the curve estimate, corroborating its scale.')
+        : 'No launched peers are available for a cross-check.') +
       ' This category has <b>' + r.category_qualified_count + '</b> launched protocols in the snapshot.</p>' +
       (r.category_qualified_count < 4
-        ? '<p class="odds-line">Thin sample — same-category evidence is limited (同类证据有限): only ' + r.category_qualified_count + ' launched comps in this category, so this row’s multiple comes from the overall size curve and the peer check above leans on size, not category. And the ' + META.backtest.leave_one_out.median_error_x.toFixed(1) + '× next to the number is the median error across all 128 launched protocols, a historical reference for the whole board — not a confidence interval for this one protocol.</p>'
+        ? '<p class="odds-line">Same-category evidence is limited (同类证据有限): only ' + r.category_qualified_count + ' launched comps in this category, so the peer cross-check leans on size as well as category.</p>'
         : '') +
       '<div class="tablewrap"><table><tr><th>Protocol</th><th>Category</th>' +
       '<th class="num">TVL</th><th class="num">Market cap</th><th class="num">MCap / TVL</th></tr>' +

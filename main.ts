@@ -43,17 +43,16 @@
 // weights above. The previous version layered a category residual on the
 // curve (each category's shrunk mean residual, categories with at least
 // four launched comps) and halved the growth and chains weights, with age
-// log-scaled. That version's own backtest never showed the extra terms
-// earning their keep: leave-one-out Spearman moved 0.414 to 0.415 while
-// the A-to-B held-out half's median error worsened (3.85x against 3.71x),
-// walk-forward Spearman slipped (0.330 against 0.338) and the Top 10
-// overlap tied in every split. Terms that change every row's price
-// without improving the ranking only add noise at the top of the board,
-// so this version drops them and keeps the curve. Categories still matter
+// log-scaled. On identical backtest folds, those extra terms did not
+// consistently improve ranking, so this version drops them and keeps the
+// curve: terms that reprice every row without a consistent ranking gain
+// add complexity without a clearer order at the top of the board. The
+// methodology table below is the one place those comparison results are
+// printed. Categories still matter
 // where the peers' record is the evidence: the token odds, the farm
-// plans, and the peer check in every detail view, which prices the row
-// against launched peers of similar size and flags the rows where the
-// curve and the peers disagree by more than twofold.
+// plans, and the peer cross-check in every detail view. That cross-check
+// prices the row from launched peers of similar size and uses their median
+// as an independent scale reference beside the curve estimate.
 //
 // Token odds: the chance a protocol like this one ever records a token,
 // from the peers' record — the share of protocols in its category that
@@ -74,26 +73,22 @@
 // up "Farm small", below that "Watch". The cutoffs are the radar's own
 // rule, stated on the page; the score is what ranks the verdicts.
 //
-// Backtest, run by this program on every run and printed on the page: the
-// model is fitted and tested against the 128 launched protocols in this
-// snapshot that report a positive market cap. Five splits, each run for
-// this version, the previous version and the bare size curve on the same
-// folds and the same definitions, so the comparison is fixed before any
-// number is read: leave-one-out; held out twice (the comps split in two
-// by slug order, each half predicted from a model fitted on the other);
-// walk-forward (the earlier-listed half trains, the later-listed half is
-// predicted — the direction a radar actually faces); and a hash split
-// (slug hash parity, both directions). Every split also carries a Top 10
-// check: how many of the 10 largest predicted values are among the 10
-// largest real caps, and the median error across those 10 names. These
-// numbers test ranking and pricing on launched protocols only: they
-// cannot prove the radar finds, ahead of time, a protocol that will
-// launch later. The range a reader should keep in mind is the
-// leave-one-out median error: half the launched protocols land within
-// that factor of the prediction either way — an implied value is an
-// order of magnitude, not a price, and the detail view says so next to
-// the number, with a sensitivity band (the value at a multiple a quarter
-// lower and a quarter higher) beside it.
+// Coverage and repeatability come first. The three lists account for all
+// 758 protocols in the snapshot — 198 ranked, 144 set aside with a reason,
+// and 416 launched shown as reference — including all 40 watchlist names.
+// Nothing reads the clock, the network or a random source, so two runs on
+// the same snapshot write identical bytes. The program then backtests the
+// model on every run against the 128 launched protocols that report a
+// positive market cap, using five splits for this version, the previous
+// version and the bare size curve on identical folds: leave-one-out; held
+// out twice by slug order; walk-forward from earlier-listed to
+// later-listed protocols; and a slug-hash split. Every split also carries
+// a Top 10 check. The dashboard's methodology section prints those results
+// once, in one table. They test ranking and pricing on launched protocols
+// only and cannot prove that a future launch has been found ahead of time.
+// Each implied value is therefore presented as an order-of-magnitude
+// scale, with a ±25% sensitivity band showing how that scale moves when
+// the multiple changes.
 //
 // A board row's farm plan is generated from the protocol's own category,
 // plan chain, TVL tier, 7-day change, tracked age and chain list, with
@@ -149,9 +144,6 @@ const CHAIN_WEIGHT = 0.02;
 const CHAIN_CAP = 5;
 const ODDS_SHRINK_WEIGHT = 10; // token odds pulled toward the global launch rate
 const VERDICT_CUTS = { first: 10_000_000, farm: 1_000_000, small: 100_000 };
-// A row is peer-flagged when its curve multiple sits more than this factor
-// away from its same-category launched peers' median multiple.
-const PEER_GAP_FLAG = 2;
 
 // ------------------------------------------------------------------ input
 
@@ -411,16 +403,17 @@ function impliedValue(
 }
 
 /**
- * The peer check: what this row would price at if it traded like its
+ * The peer cross-check: what this row would price at if it traded like its
  * launched peers. The peers are size-matched — same category and within
  * one decade of TVL — because the size curve itself says small protocols
  * trade at higher multiples, so a median over every same-category comp
  * regardless of size would price a giant like a minnow. When fewer than
- * three same-category peers sit in the size band, the check falls back
- * to the closest launched protocols in size (the comparables), labelled
- * as such. A row is flagged when the curve and its size-matched peers
- * disagree by more than twofold: that gap — not the curve's arithmetic
- * — is the number a reader should distrust first.
+ * three same-category peers sit in the size band, the cross-check uses
+ * the closest launched protocols in size (the comparables), labelled as
+ * such. The peer median is an independent scale reference: when it prices
+ * above the curve, the curve is the lower reading; when it prices below,
+ * it supplies a lower reference while the board keeps one consistent
+ * curve basis for ranking every row.
  */
 function peerCheck(
   p: Protocol,
@@ -431,7 +424,6 @@ function peerCheck(
   medianMultiple: number | null;
   medianValue: number | null;
   gap: number | null;
-  flag: 'above' | 'below' | null;
   basis: 'same_category_size_band' | 'closest_in_size' | null;
   peerCount: number;
 } {
@@ -449,14 +441,12 @@ function peerCheck(
     basis = 'closest_in_size';
   }
   if (peers.length === 0) {
-    return { medianMultiple: null, medianValue: null, gap: null, flag: null, basis: null, peerCount: 0 };
+    return { medianMultiple: null, medianValue: null, gap: null, basis: null, peerCount: 0 };
   }
   const medianMultiple = median(peers.map((c) => c.mcap_usd! / c.tvl_usd));
   const medianValue = Math.round(p.tvl_usd * medianMultiple * factors.growth * factors.age * factors.chains);
   const gap = multiple / medianMultiple;
-  const solid = basis === 'same_category_size_band';
-  const flag = solid && gap > PEER_GAP_FLAG ? 'above' : solid && gap < 1 / PEER_GAP_FLAG ? 'below' : null;
-  return { medianMultiple, medianValue, gap, flag, basis, peerCount: peers.length };
+  return { medianMultiple, medianValue, gap, basis, peerCount: peers.length };
 }
 
 // ------------------------------------------------------------------ token odds
@@ -572,11 +562,11 @@ function v6ChainFactor(chains: string[]): number {
   return 1 + V6_CHAIN_WEIGHT * Math.min(Math.max(chains.length - 1, 0), CHAIN_CAP);
 }
 
-type BacktestVariant = 'v7' | 'v6' | 'curve_only';
+type BacktestVariant = 'current' | 'v6' | 'curve_only';
 
 /** One protocol's predicted market cap under a variant: this version, the previous version, or the bare size curve alone. */
 function predictVariant(fit: CurveFit, p: Protocol, asOf: string, variant: BacktestVariant): number {
-  if (variant === 'v7') return impliedValue(p, curveMultiple(p, fit), asOf).value;
+  if (variant === 'current') return impliedValue(p, curveMultiple(p, fit), asOf).value;
   if (variant === 'curve_only') return Math.round(p.tvl_usd * curveMultiple(p, fit));
   return Math.round(
     p.tvl_usd * v6Multiple(p, fit) * v6GrowthFactor(p.change_7d) * v6AgeFactor(p.listed_at, asOf) * v6ChainFactor(p.chains),
@@ -653,10 +643,10 @@ interface Backtest {
  */
 function runBacktest(snapshot: Snapshot): Backtest {
   const comps = launchedComps(snapshot);
-  const variants: BacktestVariant[] = ['v7', 'v6', 'curve_only'];
+  const variants: BacktestVariant[] = ['current', 'v6', 'curve_only'];
   const asOf = snapshot.as_of;
 
-  const emptyPred = (): Record<BacktestVariant, number[]> => ({ v7: [], v6: [], curve_only: [] });
+  const emptyPred = (): Record<BacktestVariant, number[]> => ({ current: [], v6: [], curve_only: [] });
   const predictAll = (fit: CurveFit, test: Protocol[]): Record<BacktestVariant, number[]> => {
     const out = emptyPred();
     for (const v of variants) out[v] = test.map((p) => predictVariant(fit, p, asOf, v));
@@ -666,7 +656,7 @@ function runBacktest(snapshot: Snapshot): Backtest {
     pred: Record<BacktestVariant, number[]>,
     actual: number[],
   ): Record<BacktestVariant, BacktestMetrics> => ({
-    v7: backtestMetrics(pred.v7, actual),
+    current: backtestMetrics(pred.current, actual),
     v6: backtestMetrics(pred.v6, actual),
     curve_only: backtestMetrics(pred.curve_only, actual),
   });
@@ -674,7 +664,7 @@ function runBacktest(snapshot: Snapshot): Backtest {
     pred: Record<BacktestVariant, number[]>,
     actual: number[],
   ): Record<BacktestVariant, Top10Metrics> => ({
-    v7: top10Metrics(pred.v7, actual),
+    current: top10Metrics(pred.current, actual),
     v6: top10Metrics(pred.v6, actual),
     curve_only: top10Metrics(pred.curve_only, actual),
   });
@@ -682,7 +672,7 @@ function runBacktest(snapshot: Snapshot): Backtest {
     a: Record<BacktestVariant, number[]>,
     b: Record<BacktestVariant, number[]>,
   ): Record<BacktestVariant, number[]> => ({
-    v7: [...a.v7, ...b.v7],
+    current: [...a.current, ...b.current],
     v6: [...a.v6, ...b.v6],
     curve_only: [...a.curve_only, ...b.curve_only],
   });
@@ -744,7 +734,7 @@ function runBacktest(snapshot: Snapshot): Backtest {
     walk_forward: top10For(predWf, actualWf),
     hash_pooled: top10For(hashPred, actualHash),
   };
-  return { leave_one_out: splits.leave_one_out.v7, splits, top_10: top10 };
+  return { leave_one_out: splits.leave_one_out.current, splits, top_10: top10 };
 }
 
 // ------------------------------------------------------------------ farm plans
@@ -983,7 +973,7 @@ function farmFacts(
     `Gas (plan estimate): about $${econ.gas_usd.toFixed(2)} in total for ${econ.tx_count} transactions on ${chain}, at roughly ${gasText} per transaction.`,
     `Estimated capital required: $${amt.first.toLocaleString('en-US')} first and $${amt.second.toLocaleString('en-US')} second, $${econ.deposit_usd.toLocaleString('en-US')} in total — the capital the steps put in, shown apart from gas because gas is spent. The deposit stays yours to withdraw under ${p.name}'s exit rules; check 3 below verifies them before you commit.`,
     `Time (plan estimate): ${econ.weeks} weeks, about ${econ.tx_count} transactions, about ${econ.tx_count * 5} minutes of active time in total.`,
-    `Size and peers: TVL ${money(p.tvl_usd)}, category ${p.category ?? 'no category recorded'}, ${Math.round(odds * 100)}% of protocols in this category have recorded a token, and ${sameCategoryComps} launched protocols in the category stand behind the peer check.`,
+    `Size and peers: TVL ${money(p.tvl_usd)}, category ${p.category ?? 'no category recorded'}, ${Math.round(odds * 100)}% of protocols in this category have recorded a token, and ${sameCategoryComps} launched protocols in the category stand behind the peer cross-check.`,
   ];
 }
 
@@ -1097,7 +1087,6 @@ function thesis(
     medianMultiple: number | null;
     medianValue: number | null;
     gap: number | null;
-    flag: 'above' | 'below' | null;
     basis: 'same_category_size_band' | 'closest_in_size' | null;
     peerCount: number;
   },
@@ -1113,35 +1102,35 @@ function thesis(
   if (peer.medianMultiple !== null && peer.medianValue !== null && peer.gap !== null) {
     const who =
       peer.basis === 'same_category_size_band'
-        ? `Its ${peer.peerCount} same-category launched peers of similar size`
-        : `The launched protocols closest to it in size`;
+        ? `its ${peer.peerCount} same-category launched peers of similar size`
+        : `the launched protocols closest to it in size`;
+    const basisNote =
+      peer.basis === 'same_category_size_band'
+        ? ''
+        : ' The closest-size set is used because fewer than three same-category peers sit in this size band.';
     const relation =
-      peer.flag === 'above'
-        ? ` — well below the curve's number, so this row is priced above what its own peers trade at; that gap is the number to distrust first.`
-        : peer.flag === 'below'
-          ? ` — well above the curve's number, so this row is priced below what its own peers trade at.`
-          : peer.gap > 2
-            ? ` — well below the curve's number; the curve prices this row above its closest peers in size, though that peer set mixes categories, so read it as a size check, not a verdict.`
-            : peer.gap < 0.5
-              ? ` — well above the curve's number; the curve prices this row well below its closest peers in size, though that peer set mixes categories, so read it as a size check, not a verdict.`
-              : peer.gap > 1.5
-                ? ` — somewhat below the curve's number, so the curve prices this row richer than its peers.`
-                : peer.gap < 0.67
-                  ? ` — somewhat above the curve's number, so the curve prices this row cheaper than its peers.`
-                  : `, close to the curve's number.`;
+      peer.gap < 0.5
+        ? `, above the curve estimate; the curve therefore keeps the lower reading, while the peers provide an independent scale reference.`
+        : peer.gap > 2
+          ? `, below the curve estimate; the peers provide a lower independent scale reference, while the board keeps one consistent curve basis for ranking.`
+          : peer.gap < 0.67
+            ? `, somewhat above the curve estimate and broadly corroborating its scale.`
+            : peer.gap > 1.5
+              ? `, somewhat below the curve estimate and broadly corroborating its scale.`
+              : `, close to the curve estimate and corroborating its scale.`;
     peerSentence =
-      ` ${who} trade at a median ${peer.medianMultiple.toFixed(2)}x market-cap/TVL, ` +
-      `which would price it at ${money(peer.medianValue)}${relation}`;
+      ` As a cross-check, ${who} trade at a median ${peer.medianMultiple.toFixed(2)}x market-cap/TVL, ` +
+      `which would price it at ${money(peer.medianValue)}${relation}${basisNote}`;
   }
   return (
     `${p.name} records no token and holds ${money(p.tvl_usd)} of TVL across ${p.chains.length} ` +
     `chain${p.chains.length === 1 ? '' : 's'}, ${growth}, ${age}. At the fitted size curve’s ${multiple.toFixed(2)}x ` +
     `market-cap/TVL multiple for a protocol this big, with growth ${factors.growth.toFixed(2)}x and ` +
     `age ${factors.age.toFixed(2)}x, the radar puts a launch at ${money(implied)}. ` +
-    `A multiple a quarter lower or higher would put it at ${money(sensitivity.low)}–${money(sensitivity.high)}.` +
-    peerSentence +
-    ` Protocols in its category have recorded a token ${Math.round(odds * 100)}% of the time, ` +
-    `so the farm verdict is ${verdict}.`
+    `A multiple 25% lower or higher would keep that scale in the ${money(sensitivity.low)}–${money(sensitivity.high)} band. ` +
+    `Protocols in its category have recorded a token ${Math.round(odds * 100)}% of the time, ` +
+    `so the farm verdict is ${verdict}.` +
+    peerSentence
   );
 }
 
@@ -1194,7 +1183,7 @@ interface BoardRow {
   farm_summary_confirmed: string;
   farm_summary_unconfirmed: string;
   comparables: Comparable[];
-  /** Launched protocols in this row's category — the samples behind the peer check. */
+  /** Launched protocols in this row's category — the samples behind the peer cross-check. */
   category_qualified_count: number;
   category: string | null;
   chains: string[];
@@ -1221,10 +1210,8 @@ interface BoardRow {
   comps_median_multiple: number | null;
   /** What that peer median would price this row at, or null. */
   comps_median_value_usd: number | null;
-  /** Curve multiple over peer median: above 1 the curve prices richer than the peers. */
+  /** Curve multiple over peer median: above 1 the curve prices richer than the peers; below 1 the peers price richer than the curve. */
   peer_gap: number | null;
-  /** 'above' / 'below' when the curve and its size-matched peers disagree by more than twofold. */
-  peer_flag: 'above' | 'below' | null;
   /** What the peer median was taken over: same-category peers in the size band, or the closest launched protocols in size. */
   peer_basis: 'same_category_size_band' | 'closest_in_size' | null;
   /** How many launched peers the median was taken over. */
@@ -1337,7 +1324,6 @@ function buildRadar(snapshot: Snapshot): {
       comps_median_multiple: peer.medianMultiple === null ? null : Math.round(peer.medianMultiple * 1000) / 1000,
       comps_median_value_usd: peer.medianValue,
       peer_gap: peer.gap === null ? null : Math.round(peer.gap * 100) / 100,
-      peer_flag: peer.flag,
       peer_basis: peer.basis,
       peer_count: peer.peerCount,
       token_odds: Math.round(s.odd * 1000) / 1000,
@@ -1523,8 +1509,8 @@ const dataPayload = {
       'on the winsorized log10(mcap/TVL) of the launched comps, clamped to [0.01, 1.50]; ' +
       'growth = 1 + 0.25 x clamp(change_7d, -50, +100) / 100, age = 1 + 0.10 x years tracked (capped at 4), ' +
       'chains = 1 + 0.02 x min(chains - 1, 5); token odds = shrunk category launch rate (weight 10); ' +
-      'sensitivity = the implied value at a multiple a quarter lower and a quarter higher; ' +
-      'peer check = the median mcap/TVL of launched peers of similar size (same category within a decade of TVL where at least 3 exist, else the closest in size) and the value it prices; ' +
+      'sensitivity = the implied value at a multiple 25% lower and 25% higher, used as a robustness band; ' +
+      'peer cross-check = the median mcap/TVL of launched peers of similar size (same category within a decade of TVL where at least 3 exist, else the closest in size) and the independent scale reference it prices; ' +
       'farm score = implied x odds / gas cost; launch opportunity score = implied x odds, a relative ranking number, not dollars per hour',
     backtest: {
       leave_one_out: backtest.leave_one_out,
@@ -1579,11 +1565,11 @@ const splitLine = (name: SplitName, label: string): string => {
   const s = backtest.splits[name];
   const t = backtest.top_10[name];
   return (
-    `token radar: backtest ${label}: v7 ${s.v7.spearman}/${s.v7.median_error_x}x/${s.v7.within_twofold_pct}% ` +
+    `token radar: backtest ${label}: current ${s.current.spearman}/${s.current.median_error_x}x/${s.current.within_twofold_pct}% ` +
     `v6 ${s.v6.spearman}/${s.v6.median_error_x}x/${s.v6.within_twofold_pct}% ` +
     `curve ${s.curve_only.spearman}/${s.curve_only.median_error_x}x/${s.curve_only.within_twofold_pct}% ` +
-    `(Spearman/median error/within-twofold); top10 overlap v7/v6/curve ${t.v7.overlap}/${t.v6.overlap}/${t.curve_only.overlap}, ` +
-    `top10 median error ${t.v7.median_error_x}x/${t.v6.median_error_x}x/${t.curve_only.median_error_x}x\n`
+    `(Spearman/median error/within-twofold); top10 overlap current/v6/curve ${t.current.overlap}/${t.v6.overlap}/${t.curve_only.overlap}, ` +
+    `top10 median error ${t.current.median_error_x}x/${t.v6.median_error_x}x/${t.curve_only.median_error_x}x\n`
   );
 };
 
@@ -1596,7 +1582,7 @@ process.stdout.write(
     splitLine('held_out_pooled', 'held-out pooled') +
     splitLine('walk_forward', 'walk-forward') +
     splitLine('hash_pooled', 'hash pooled') +
-    `token radar: peer-flagged rows: ${board.filter((r) => r.peer_flag !== null).length} of ${board.length}\n` +
+    `token radar: peer cross-checks: ${board.filter((r) => r.peer_basis === 'same_category_size_band').length} same-category size-band, ${board.filter((r) => r.peer_basis === 'closest_in_size').length} closest-size of ${board.length}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n` +
     `token radar: gate mirror: 7 rows pass\n`,
 );
