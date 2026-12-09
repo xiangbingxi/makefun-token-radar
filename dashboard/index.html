@@ -92,21 +92,19 @@
   small ones lifted. The log ratios are winsorized to their mean plus or minus 1.5
   standard deviations before the fit, so one token whose market cap has nothing to do
   with its protocol’s TVL cannot tilt the whole curve, and the multiple is clamped to
-  0.01–1.50 as a guard that never binds on this snapshot. On top of the line sits one
-  fitted correction: a category residual. For each category with at least four launched
-  protocols, the mean of that category’s residuals from the line, shrunk toward zero by
-  n/(n+10) — a category whose tokens trade above the curve for their size prices a
-  little higher, one below it a little lower, and a category with fewer than four
-  launched comps gets no adjustment at all. Growth is 1 + 0.125 of the 7-day TVL change,
-  clamped to 0.94–1.13. Age is 1 + 0.10 per log-scaled year tracked with no token
-  recorded, up to 1.40 — the first year without a token says more than the fourth.
-  Chains add 0.01 per extra chain, up to 1.05. The growth, age and chains weights are
-  the ones that tested best on a leave-one-out grid, not round numbers picked by hand.
-  A category multiple was tried first and dropped: fitted category multiples rank no
-  better than the size curve and predict worse — the category effect is mostly the size
-  effect in disguise, since categories differ in how big their protocols are. The
-  residual above is a correction to the curve, not a replacement for it. Nothing here is
-  a hardcoded list of names: the board re-ranks from scratch on every run.</p>
+  0.01–1.50 as a guard that never binds on this snapshot. Growth is 1 + 0.25 of the
+  7-day TVL change, clamped to 0.875–1.25. Age is 1 + 0.10 per year tracked with no
+  token recorded, up to 1.40. Chains add 0.02 per extra chain, up to 1.10. A category
+  multiple was tried first and dropped: fitted category multiples rank no better than
+  the size curve and predict worse — the category effect is mostly the size effect in
+  disguise, since categories differ in how big their protocols are. The previous
+  version then layered a category residual on the curve and halved the growth and
+  chains weights; tested on the same folds below, those terms won some splits and lost
+  others, with Top 10 overlap tied in five of six — terms that reprice every row
+  without a consistent ranking gain are noise at the top of the board, so this version
+  prices with the plain curve and spends its complexity where a reader can check it:
+  a peer check and a sensitivity band in every detail view. Nothing here is a
+  hardcoded list of names: the board re-ranks from scratch on every run.</p>
   <p><strong>Token odds.</strong> Each row carries the chance a protocol like it ever records
   a token, from the peers’ record: the share of protocols in its category that already
   record one, shrunk toward the snapshot-wide 54.9% with a weight of 10, so a category of
@@ -114,30 +112,37 @@
   describe the category’s record; they do not predict any one protocol.</p>
   <p><strong>Checked, not asserted.</strong> The radar was backtested against the 128
   token-bearing protocols in this snapshot that report a positive market cap, and the
-  numbers on this page are computed by the program on every run, not typed in. Leave-one-out
-  (each protocol predicted with a curve fitted without it): the predictions rank the real
-  market caps with Spearman ρ = 0.415, the median prediction is off by 3.6×, and 32% land
-  within twofold of the real cap. Held out twice (the 128 split in two by slug order, each
-  half predicted from a curve fitted on the other): ρ = 0.460, 3.9×, 31% one way and
-  ρ = 0.407, 3.3×, 31% the other; pooled, 0.445, 3.5×, 31%. The plain median multiple the first version used scores
-  0.37, 5.2× and 20% on the same leave-one-out test, and the shrinkage-weighted category
-  multiple it replaced scores 0.41, 4.2× and 26%. The pooled held-out numbers
-  improved, but not every split did: on the A-to-B half the median error got worse
-  (3.85× against 3.71× before), walk-forward Spearman slipped to 0.330 against 0.338,
-  and the hash split’s pooled Spearman slipped 0.005 below the previous version. Terms
-  were kept because the pooled held-out numbers improved, not because every split passed.
-  And the range, honestly: a median error of 3.6×
-  means half the launched protocols land within 3.6× of the prediction either way, so an
-  implied value is an order of magnitude, not a price — the detail view states the range
-  next to each number.</p>
+  numbers on this page are computed by the program on every run, not typed in. Five
+  splits, each run for this version, the previous version and the bare size curve on
+  the same folds. Leave-one-out (each protocol predicted with a curve fitted without
+  it): this version ranks the real market caps with Spearman ρ = 0.414, median error
+  3.7×, 29.7% within twofold; the previous version scores 0.415, 3.6×, 32%; the bare
+  curve 0.410, 3.6×, 27.3%. Held out twice (the 128 split in two by slug order, each
+  half predicted from a curve fitted on the other): 0.447, 3.7×, 31.3% one way and
+  0.405, 3.3×, 28.1% the other; pooled, 0.437, 3.6×, 29.7% against the previous
+  version’s 0.445, 3.5×, 31.3%. Walk-forward (the earlier-listed half trains, the
+  later-listed half is predicted — past to future, the direction a radar actually
+  faces): 0.398, 4.2×, 20.3% against 0.409, 4.6×, 21.9%. A hash split by slug parity:
+  0.428, 4.0×, 28.1% against 0.426, 4.1×, 28.9%. The Top 10 check — of the 10 largest
+  predicted values, how many are among the 10 largest real caps — ties the two
+  versions in five of six splits (0.3–0.4 overlap); on the Top 10 names’ median error
+  this version is closer leave-one-out (3.0× against 3.2×) and the previous version is
+  closer walk-forward (4.6× against 5.4×) and on the hash split (3.3× against 4.0×),
+  while the bare curve misses furthest on the top names (5.1× leave-one-out). Read
+  plainly: the previous version’s extra terms win some splits and lose others, and
+  neither version dominates — which is why this version keeps the simpler model and
+  puts its effort into what a reader can verify row by row. And the range, honestly:
+  a median error of 3.7× means half the launched protocols land within 3.7× of the
+  prediction either way, so an implied value is an order of magnitude, not a price —
+  the detail view states the range, and a sensitivity band, next to each number.</p>
   <p><strong>Filter by what it costs, and by how much evidence backs the price.</strong>
   Next to the chain and category filters, four more narrow the board to what a reader
   can actually farm and check: a plan chain (the chain each row’s farm plan runs on —
   the first chain in the protocol’s chain list), a maximum deposit (the plan’s deposit, so a row whose
-  deposit is above the cap drops out), a gas budget (the plan’s 10-transaction gas cost,
-  so a row whose gas is over budget drops out), and a minimum same-category sample count
-  (the launched protocols behind the row’s category residual, so a row priced off thin
-  evidence drops out). The four stack with the search box, the chain filter and the
+  deposit is above the cap drops out), a gas budget (the plan’s gas cost over its own
+  transaction count, so a row whose gas is over budget drops out), and a minimum
+  same-category sample count (the launched protocols in the row’s category, so a row
+  whose peer check rests on thin evidence drops out). The four stack with the search box, the chain filter and the
   category filter, and the count next to the table always shows how many rows are left.
   The deposit, gas and sample count are columns on the board itself, next to the plan
   chain column, so the reason a row survives a filter is visible without opening it.
@@ -152,41 +157,59 @@
   again from the same address.</p>
   <p><strong>Why a row ranks where it does.</strong> The detail view breaks the implied
   value into its parts, each from the row’s own numbers: the size curve alone gives a
-  value (TVL times the bare curve multiple, with no category adjustment), the category
-  residual moves it up or down by a stated percentage, and growth, age and chains
-  together multiply it by a stated factor — multiply the three parts and you land approximately
-  on the implied value. The parts are rounded, the multiple is guarded at 0.01–1.50, and the
-  final value is forced strictly decreasing down the ranks, so the product is an approximation,
-  not an exact match; where the guard bound, the detail view says so. The comparables table marks every peer that comes from another
-  category as cross-category, so a reader can tell which peers are true same-category
-  evidence and which were picked only because they are near in size. Where a category
-  has fewer than four launched protocols, the table says so plainly — same-category
-  evidence is limited — and the 3.6× median error next to the number is the overall
-  figure across all 128 launched protocols, a historical reference, not a confidence
-  interval for that one protocol.</p>
-  <p><strong>Farm plans, costed.</strong> Each plan is about 10 transactions across 8 to 12
-  weeks, so the total gas cost is the plan chain’s per-transaction gas times 10, and the deposits
-  are shown apart as the plan’s estimated capital required — an estimate of what the steps
-  would put in, not a promise it comes back; whether it does depends on the exit rules, which
-  the snapshot cannot confirm. The farm
+  value (TVL times the curve multiple for a protocol this big), and growth, age and
+  chains together multiply it by a stated factor — multiply the two parts and you land
+  approximately on the implied value. The parts are rounded, the multiple is guarded at
+  0.01–1.50, and the final value is forced strictly decreasing down the ranks, so the
+  product is an approximation, not an exact match; where the guard bound, the detail
+  view says so. Next to the number sit two checks a reader can run. The sensitivity
+  band states the implied value at a multiple a quarter lower and a quarter higher,
+  factors unchanged. The peer check prices the row at the median market-cap/TVL of
+  launched peers of similar size — same-category peers within a decade of TVL where at
+  least three exist, otherwise the launched protocols closest in size, labelled as
+  such — and flags the row when the curve and its peers disagree by more than twofold,
+  because that gap, not the curve’s arithmetic, is the number to distrust first. The
+  comparables table marks every peer that comes from another category as
+  cross-category, so a reader can tell which peers are true same-category evidence and
+  which were picked only because they are near in size. Where a category has fewer than
+  four launched protocols, the detail view says so plainly — same-category evidence is
+  limited — and the 3.7× median error next to the number is the overall figure across
+  all 128 launched protocols, a historical reference, not a confidence interval for
+  that one protocol.</p>
+  <p><strong>Farm plans, costed.</strong> Each plan’s shape follows its category:
+  trading venues (DEXs, derivatives, prediction markets) get 12–14 transactions over
+  6–8 weeks, deposit venues (lending, yield, curated vaults) 8 transactions over
+  10–12 weeks, the rest 10 over 8–12. The total gas cost is the plan chain’s
+  per-transaction gas times the plan’s own transaction count, and the deposits are
+  shown apart as the plan’s estimated capital required — sized to the protocol’s TVL
+  tier and scaled per protocol, an estimate of what the steps would put in, not a
+  promise it comes back; whether it does depends on the exit rules, which the checks
+  below verify. The farm
   score is implied value × token odds per dollar of gas spent. The verdict follows the
   score: 10,000,000 and up “Farm first”, 1,000,000 and up “Farm”, 100,000 and up
   “Farm small”, below that “Watch”. The cutoffs are the radar’s own rule, stated here; the
-  score is what ranks the verdicts. The plan’s active time is about 50 minutes (10
-  transactions at about 5 minutes each), and the detail view also states a launch
+  score is what ranks the verdicts. The plan’s active time is about 5 minutes per
+  transaction, and the detail view also states a launch
   opportunity score: implied value × token odds, with no divisor — a relative
   ranking number for comparing rows, not a dollar-per-hour earning, since the model
   estimates no launch date, airdrop eligibility, personal allocation or cashable value.
-  Gas, deposit and time are listed apart from both scores. The farm plan opens with two
-  lines before any steps: what this snapshot confirms about the plan, and what it cannot
-  confirm — whether a points program is live right now, whether the chain works from the
-  reader’s wallet, and whether the deposit can be withdrawn at any time. The plan is
+  Gas, deposit and time are listed apart from both scores. The steps themselves are
+  built from the protocol’s own record — its 7-day change, its tracked age, its size
+  and chain spread, its category’s risks — so two rows’ plans do not read as one
+  template with the names swapped. The farm plan opens with two
+  lines before any steps: what this snapshot confirms about the plan, and the three
+  things to verify before depositing — whether a points program is live right now,
+  whether the chain works from the reader’s wallet, and whether the deposit can be
+  withdrawn at any time. The plan is
   split in two after that: facts the snapshot confirms, and checks to run before starting.
   Each check names the place to look and the thing to confirm — the protocol’s official site
   and entry point first, then whether a points program is live and you are eligible, then
   its withdrawal rules for the exit, and only then a small test transaction on the plan
-  chain — so nothing is taken on trust. The gas and deposit figures are the template’s
-  own estimates for the plan chain and TVL tier, and the page marks them as estimates next
+  chain — so nothing is taken on trust; categories with their own way to lose money
+  (liquidation on perpetuals and collateralised positions, eligibility gates on RWA
+  vaults, market resolution on prediction markets) get that risk named in the check
+  where it bites. The gas and deposit figures are the plan’s
+  own estimates for its chain, category and TVL tier, and the page marks them as estimates next
   to the numbers; the steps themselves stay conditional, never promising a reward.</p>
   <p><strong>What “pre-token” means.</strong> A protocol is on this board when DefiLlama
   records no token for it — both its CoinGecko id and its symbol are null — and it is not

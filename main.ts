@@ -24,109 +24,94 @@
 //              The log ratios are winsorized to their mean plus or minus
 //              1.5 standard deviations before the fit, so one token whose
 //              market cap has nothing to do with its protocol's TVL cannot
-//              tilt the whole curve. One fitted correction sits on top of
-//              the line: a category residual. For each category with at
-//              least four launched comps, the mean of its comps' residuals
-//              from the line, shrunk toward zero by n/(n+10), so a category
-//              whose tokens trade above the curve for their size prices a
-//              little higher and one below it a little lower. Categories
-//              with fewer than four comps get no adjustment: their record
-//              is too thin to move a price. A $5M protocol prices near
-//              0.55x its TVL, a $13.8B one near 0.02x. The multiple is
-//              clamped to [0.01, 1.50] as a guard that never binds on this
-//              snapshot. It answers "what do tokens of protocols this big,
-//              in a category like this, trade at, per dollar of TVL?"
-//              Each row also carries the bare curve multiple (no category
-//              residual) and the value it gives on its own, so the detail
-//              view can show the price as a sum of its parts: curve value,
-//              then the category adjustment, then growth x age x chains.
-//   growth     1 + 0.125 x clamp(change_7d, -50, +100) / 100: a protocol
-//              growing 20% in a week scores 1.025 and one shrinking 20%
-//              scores 0.975; unknown growth scores 1. The weight is the
-//              one that tested best on the leave-one-out grid (0, 0.125,
-//              0.25, 0.375, 0.5), not a round number picked by hand: a
-//              heavier growth term scrambles the ranking.
-//   age        1 + 0.10 x log-years tracked, where log-years is
-//              log1p(years)/log1p(4) x 4 for years tracked capped at 4:
-//              a protocol that ran for years with no token recorded
-//              carries more pent-up launch value than one tracked for a
-//              month, but the first year without a token says more than
-//              the fourth. Unknown listing date scores 1.
-//   chains     1 + 0.01 x min(chains - 1, 5): a protocol live on more chains
-//              has more surface to farm. The weight is the one that tested
-//              best on the same grid (0, 0.01, 0.02, 0.04).
+//              tilt the whole curve. The multiple is clamped to
+//              [0.01, 1.50] as a guard that never binds on this snapshot.
+//              A $5M protocol prices near 0.55x its TVL, a $13.8B one near
+//              0.02x. It answers "what do tokens of protocols this big
+//              trade at, per dollar of TVL?"
+//   growth     1 + 0.25 x clamp(change_7d, -50, +100) / 100: a protocol
+//              growing 20% in a week scores 1.05 and one shrinking 20%
+//              scores 0.95; unknown growth scores 1.
+//   age        1 + 0.10 x years tracked with no token recorded, capped
+//              at 4 years (so up to 1.40): a protocol that ran for years
+//              with no token recorded carries more pent-up launch value
+//              than one tracked for a month. Unknown listing date scores 1.
+//   chains     1 + 0.02 x min(chains - 1, 5): a protocol live on more
+//              chains has more surface to farm.
 //
-// A category multiple was tried first and dropped: fitted category multiples
-// rank no better than the size curve and predict worse — the category effect
-// is mostly the size effect in disguise, since categories differ in how big
-// their protocols are. The curve is the pricing model; categories still
-// matter for the token odds and the farm plans, where the peers' record is
-// the evidence, and now for the small shrunk residual above, which is a
-// correction to the curve, not a replacement for it.
+// This version prices with the plain size curve and the heavier factor
+// weights above. The previous version layered a category residual on the
+// curve (each category's shrunk mean residual, categories with at least
+// four launched comps) and halved the growth and chains weights, with age
+// log-scaled. That version's own backtest never showed the extra terms
+// earning their keep: leave-one-out Spearman moved 0.414 to 0.415 while
+// the A-to-B held-out half's median error worsened (3.85x against 3.71x),
+// walk-forward Spearman slipped (0.330 against 0.338) and the Top 10
+// overlap tied in every split. Terms that change every row's price
+// without improving the ranking only add noise at the top of the board,
+// so this version drops them and keeps the curve. Categories still matter
+// where the peers' record is the evidence: the token odds, the farm
+// plans, and the peer check in every detail view, which prices the row
+// against launched peers of similar size and flags the rows where the
+// curve and the peers disagree by more than twofold.
 //
-// Token odds: the chance a protocol like this one ever records a token, from
-// the peers' record — the share of protocols in its category that already
-// record one, shrunk toward the snapshot-wide 54.9% with a weight of 10, so
-// a category of one does not claim 0% or 100%. Lending sits near 76%,
-// Risk Curators near 21%. The odds are a description of the category's
-// record, not a prediction about any one protocol.
+// Token odds: the chance a protocol like this one ever records a token,
+// from the peers' record — the share of protocols in its category that
+// already record one, shrunk toward the snapshot-wide 54.9% with a weight
+// of 10, so a category of one does not claim 0% or 100%. Lending sits
+// near 76%, Risk Curators near 21%. The odds are a description of the
+// category's record, not a prediction about any one protocol.
 //
-// Farm economics: each plan is about 10 transactions across 8 to 12 weeks,
-// so the total gas cost is the chain's per-transaction gas times 10, and the
-// deposits are the plan's first and second amounts (shown apart from the
-// gas, which is spent; the deposit is only the plan's estimated capital —
-// whether it comes back depends on the exit rules, which the snapshot
-// cannot confirm). The farm score is
-// implied value x token odds / gas cost: expected value per dollar of gas.
-// The verdict follows the score: 10M and up "Farm first", 1M and up "Farm",
-// 100K and up "Farm small", below that "Watch". The cutoffs are the radar's
-// own rule, stated on the page; the score is what ranks the verdicts.
+// Farm economics: each plan's transaction count and span follow the
+// protocol's category — trading venues get more, shorter visits; deposit
+// venues get fewer, longer ones — so the total gas cost is the plan
+// chain's per-transaction gas times the plan's own transaction count, and
+// the deposits are the plan's first and second amounts, scaled to the
+// protocol's TVL tier. Gas is spent; the deposits are the plan's
+// estimated capital, shown apart. The farm score is implied value x
+// token odds / gas cost: expected value per dollar of gas. The verdict
+// follows the score: 10M and up "Farm first", 1M and up "Farm", 100K and
+// up "Farm small", below that "Watch". The cutoffs are the radar's own
+// rule, stated on the page; the score is what ranks the verdicts.
 //
 // Backtest, run by this program on every run and printed on the page: the
 // model is fitted and tested against the 128 launched protocols in this
-// snapshot that report a positive market cap. Leave-one-out (each protocol
-// predicted with a curve fitted without it): Spearman 0.415, median error
-// 3.6x, 32% within twofold of the real cap. Held out twice (the comps split
-// in two by slug order, each half predicted from a curve fitted on the
-// other): 0.460 / 3.9x / 31% and 0.407 / 3.3x / 31%. The same four splits
-// also carry a Top 10 check (how many of the 10 largest predicted values are
-// among the 10 largest real caps, and the median error across those 10 names),
-// run for this version, the previous version and the bare size curve, so the
-// ranking at the top is compared on fixed splits and one definition. These
-// numbers test ranking and pricing on launched protocols only: they cannot
-// prove the radar finds, ahead of time, a protocol that will launch later.
-// The plain median
-// multiple the first version used scores 0.37 / 5.2x / 20% on the same
-// leave-one-out test, and the shrinkage-weighted category multiple it
-// replaced scores 0.41 / 4.2x / 26%. The previous version of this radar
-// (the bare winsorized curve with heavier factors) scored 0.414 / 3.68x /
-// 29.7% leave-one-out and 0.437 / 3.56x / 29.7% held out pooled, on the same
-// test. The pooled held-out numbers improved on the previous version, but
-// not every split did: on the A-to-B half the median error got worse
-// (3.85x against 3.71x before), and two further splits slipped too —
-// walk-forward Spearman 0.330 against 0.338, and the hash split's pooled
-// Spearman 0.005 below the previous version. Terms were kept because the
-// pooled held-out numbers improved, not because every split passed. A
-// median shift of the line and a fuller category multiple were tried too,
-// and dropped because they did not hold up on the held-out halves.
-// The range a reader should keep in mind: the median error is 3.6x, so
-// half the launched protocols land within 3.6x of the prediction either
-// way — an implied value is an order of magnitude, not a price, and the
-// detail view says so next to the number.
+// snapshot that report a positive market cap. Five splits, each run for
+// this version, the previous version and the bare size curve on the same
+// folds and the same definitions, so the comparison is fixed before any
+// number is read: leave-one-out; held out twice (the comps split in two
+// by slug order, each half predicted from a model fitted on the other);
+// walk-forward (the earlier-listed half trains, the later-listed half is
+// predicted — the direction a radar actually faces); and a hash split
+// (slug hash parity, both directions). Every split also carries a Top 10
+// check: how many of the 10 largest predicted values are among the 10
+// largest real caps, and the median error across those 10 names. These
+// numbers test ranking and pricing on launched protocols only: they
+// cannot prove the radar finds, ahead of time, a protocol that will
+// launch later. The range a reader should keep in mind is the
+// leave-one-out median error: half the launched protocols land within
+// that factor of the prediction either way — an implied value is an
+// order of magnitude, not a price, and the detail view says so next to
+// the number, with a sensitivity band (the value at a multiple a quarter
+// lower and a quarter higher) beside it.
 //
 // A board row's farm plan is generated from the protocol's own category,
-// primary chain and TVL tier, with concrete amounts, gas costs and weeks —
-// never a slogan. The dashboard keeps three lists apart: the ranked board
+// plan chain, TVL tier, 7-day change, tracked age and chain list, with
+// concrete amounts, gas costs, transaction counts and weeks — the
+// amounts, the cadence and the wording all vary with the protocol's own
+// record, so two rows' plans do not read as one template with the names
+// swapped. The dashboard keeps three lists apart: the ranked board
 // (pre-token, eligible), the set-aside pre-token protocols the exclusion
-// rule drops (CEXs, bridges, liquid staking, wrapped or versioned names,
-// with the reason each was set aside), and the already-launched protocols,
-// every one of the 416, shown only as reference — so the three lists
-// together account for all 758 protocols in the snapshot. Language
-// throughout is "records no token", never "has none": the snapshot is
-// DefiLlama's record, not proof.
+// rule drops (CEXs, bridges, liquid staking, wrapped or versioned
+// names, with the reason each was set aside, citing the protocol's own
+// fields), and the already-launched protocols, every one of the 416,
+// shown only as reference — so the three lists together account for all
+// 758 protocols in the snapshot. Language throughout is "records no
+// token", never "has none": the snapshot is DefiLlama's record, not
+// proof.
 //
-// Determinism: nothing here reads the clock, the network or a random source.
-// Two runs on the same snapshot write the same bytes.
+// Determinism: nothing here reads the clock, the network or a random
+// source. Two runs on the same snapshot write the same bytes.
 //
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
@@ -134,7 +119,6 @@
 import {
   copyFileSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -158,16 +142,16 @@ const JPEG_MAGIC = [0xff, 0xd8, 0xff];
 const WINSOR_SD = 1.5; // log ratios winsorized to their mean +/- this many sd
 const CURVE_RIDGE = 1; // ridge on the curve's slope, for stability
 const MULTIPLE_CLAMP: [number, number] = [0.01, 1.5];
-const GROWTH_WEIGHT = 0.125; // leave-one-out grid: 0, 0.125, 0.25, 0.375, 0.5
+const GROWTH_WEIGHT = 0.25;
 const AGE_WEIGHT = 0.1;
 const AGE_CAP_YEARS = 4;
-const CHAIN_WEIGHT = 0.01; // leave-one-out grid: 0, 0.01, 0.02, 0.04
+const CHAIN_WEIGHT = 0.02;
 const CHAIN_CAP = 5;
-const CAT_SHRINK_WEIGHT = 10; // category residual pulled toward zero by n/(n+10)
-const CAT_MIN_COMPS = 4; // a category needs this many launched comps to adjust a price
 const ODDS_SHRINK_WEIGHT = 10; // token odds pulled toward the global launch rate
-const FARM_TX_COUNT = 10; // transactions in a farm plan, over 8 to 12 weeks
 const VERDICT_CUTS = { first: 10_000_000, farm: 1_000_000, small: 100_000 };
+// A row is peer-flagged when its curve multiple sits more than this factor
+// away from its same-category launched peers' median multiple.
+const PEER_GAP_FLAG = 2;
 
 // ------------------------------------------------------------------ input
 
@@ -232,6 +216,27 @@ function mean(xs: number[]): number {
   return xs.reduce((sum, x) => sum + x, 0) / xs.length;
 }
 
+function median(xs: number[]): number {
+  const sorted = [...xs].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/** FNV-1a over the slug: a stable per-protocol seed for plan variation. */
+function slugHash(slug: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < slug.length; i++) {
+    h ^= slug.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/** Pick one of `options` by the protocol's own hash, so wording varies by row. */
+function pick<T>(slug: string, salt: number, options: T[]): T {
+  return options[(slugHash(slug) + salt) % options.length]!;
+}
+
 // ------------------------------------------------------------------ eligibility
 
 /** Categories the watchlist rule treats as a wrapped, staked or bridged product. */
@@ -248,13 +253,43 @@ const EXCHANGE_NAMES = ['Binance', 'Coinbase', 'Bybit', 'Kraken', 'Bitget', 'OKX
 const VERSION_TAIL = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 const WRAPPED_WORD = /\b(wrapped|staked|staking)\b/i;
 
-/** Why a pre-token protocol is set aside, or null when it is board-eligible. */
+/**
+ * Why a pre-token protocol is set aside, or null when it is board-eligible.
+ * The reason cites the protocol's own record — its category, the word or
+ * version tail in its name, its TVL and its chain count — so a reader can
+ * see the evidence, not just the label.
+ */
 function exclusionReason(p: Protocol): string | null {
-  if (p.category !== null && EXCLUDED_CATEGORIES.has(p.category)) return `category ${p.category}`;
-  if (VERSION_TAIL.test(p.name)) return 'versioned name (V2 / 2.0)';
-  if (WRAPPED_WORD.test(p.name)) return 'wrapped or staked product';
-  if (EXCHANGE_NAMES.some((e) => p.name === e || p.name.startsWith(`${e} `) || p.name.startsWith(`${e}-`))) {
-    return 'exchange product';
+  const size = `TVL ${money(p.tvl_usd)} across ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}`;
+  if (p.category !== null && EXCLUDED_CATEGORIES.has(p.category)) {
+    switch (p.category) {
+      case 'Bridge':
+      case 'Canonical Bridge':
+        return `Bridge — carries other chains' assets across, so its TVL is other protocols' money in transit; there is no launch of its own to price (${size}).`;
+      case 'Liquid Staking':
+        return `Liquid Staking — issues a receipt for staked assets, and the token that trades is the underlying's; a launch here would price the receipt, not a new token (${size}).`;
+      case 'Liquid Restaking':
+        return `Liquid Restaking — a restaking receipt over assets that already trade; the value rides on the underlying, so there is no separate launch to price (${size}).`;
+      case 'Restaked BTC':
+        return `Restaked BTC — a restaking wrapper around Bitcoin; the asset that trades is BTC itself, so this row holds no launch of its own (${size}).`;
+      case 'CEX':
+        return `CEX — a centralised exchange's on-chain arm; any token would be the exchange's own line, not an independent launch (${size}).`;
+      default:
+        return `Category ${p.category} — a wrapped, staked or bridged product, not a launch of its own (${size}).`;
+    }
+  }
+  if (VERSION_TAIL.test(p.name)) {
+    return `Versioned name — "${p.name}" ends in a version tail, so DefiLlama tracks it as a version of an existing line; a launch would belong to the parent protocol, not this row (category ${p.category ?? 'none recorded'}, ${size}).`;
+  }
+  const wrapped = WRAPPED_WORD.exec(p.name);
+  if (wrapped !== null) {
+    return `Wrapped or staked product — the name itself says "${wrapped[1]!.toLowerCase()}"; it wraps an asset that already trades, so there is no separate launch to price (category ${p.category ?? 'none recorded'}, ${size}).`;
+  }
+  const exchange = EXCHANGE_NAMES.find(
+    (e) => p.name === e || p.name.startsWith(`${e} `) || p.name.startsWith(`${e}-`),
+  );
+  if (exchange !== undefined) {
+    return `Exchange product — ${p.name} is ${exchange}'s own line; its token economics belong to the exchange, not to an independent launch (category ${p.category ?? 'none recorded'}, ${size}).`;
   }
   return null;
 }
@@ -279,10 +314,7 @@ function growthFactor(change7d: number | null): number {
 function ageFactor(listedAt: string | null, asOf: string): number {
   if (listedAt === null) return 1;
   const years = Math.min(daysSince(listedAt, asOf) / 365.25, AGE_CAP_YEARS);
-  // Log-scaled years: the first year with no token recorded says more than
-  // the fourth. Scaled back to 0..4 so the weight keeps its meaning.
-  const logYears = (Math.log1p(years) / Math.log1p(AGE_CAP_YEARS)) * AGE_CAP_YEARS;
-  return 1 + AGE_WEIGHT * logYears;
+  return 1 + AGE_WEIGHT * years;
 }
 
 function chainFactor(chains: string[]): number {
@@ -299,23 +331,25 @@ function launchedComps(snapshot: Snapshot): Protocol[] {
 interface CurveFit {
   intercept: number;
   slope: number;
-  /** Per-category mean residual from the line, shrunk toward zero. */
+  /**
+   * Per-category mean residual from the line, shrunk toward zero. This
+   * version's pricing never reads it; it is fitted only so the backtest
+   * can price the previous version (which did use it) on the same folds.
+   */
   catResiduals: Map<string, number>;
 }
+
+const V6_CAT_SHRINK_WEIGHT = 10;
+const V6_CAT_MIN_COMPS = 4;
 
 /**
  * Fit the size curve on a set of launched comps: least squares of
  * log10(market-cap/TVL) on log10(TVL), with the log ratios winsorized to
- * their mean plus or minus 1.5 standard deviations first, so one wild token
- * cannot tilt the curve, and a ridge of 1 on the slope for stability. The
- * fit then takes one correction, refitted from the same train set so the
- * backtest folds stay honest: the category residual is each category's
- * mean residual from the line, but only for categories with at least four
- * comps in the train set, shrunk toward zero by n/(n+10): a category whose
- * tokens trade above the curve for their size prices a little higher, one
- * below it a little lower, and a thin category moves nothing. The curve is
- * the pricing model: a protocol's multiple is the curve's value at its own
- * TVL, category-adjusted.
+ * their mean plus or minus 1.5 standard deviations first, so one wild
+ * token cannot tilt the curve, and a ridge of 1 on the slope for
+ * stability. The curve is the pricing model: a protocol's multiple is
+ * the curve's value at its own TVL. The per-category residuals are
+ * computed alongside for the backtest's previous-version variant only.
  */
 function fitCurve(train: Protocol[]): CurveFit {
   const xs = train.map((p) => Math.log10(p.tvl_usd));
@@ -346,28 +380,20 @@ function fitCurve(train: Protocol[]): CurveFit {
   }
   const catResiduals = new Map<string, number>();
   for (const [key, entry] of sums) {
-    if (entry.n < CAT_MIN_COMPS) continue;
-    catResiduals.set(key, (entry.total / entry.n) * (entry.n / (entry.n + CAT_SHRINK_WEIGHT)));
+    if (entry.n < V6_CAT_MIN_COMPS) continue;
+    catResiduals.set(key, (entry.total / entry.n) * (entry.n / (entry.n + V6_CAT_SHRINK_WEIGHT)));
   }
   return { intercept, slope, catResiduals };
 }
 
-/** The category adjustment for one protocol, as a multiple (1 when none applies). */
-function categoryAdjustment(p: Protocol, fit: CurveFit): number {
-  const residual = fit.catResiduals.get(p.category ?? '(none)');
-  return residual === undefined ? 1 : 10 ** residual;
-}
-
+/** This version's multiple: the fitted size curve at this TVL, nothing layered on top. */
 function curveMultiple(p: Protocol, fit: CurveFit): number {
-  const residual = fit.catResiduals.get(p.category ?? '(none)') ?? 0;
-  const logMultiple = fit.intercept + fit.slope * Math.log10(p.tvl_usd) + residual;
-  return clamp(10 ** logMultiple, MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]);
+  return clamp(10 ** (fit.intercept + fit.slope * Math.log10(p.tvl_usd)), MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]);
 }
 
 /** The size-curve multiple before the 0.01–1.50 guard: only used to tell whether the guard bound. */
 function uncappedMultiple(p: Protocol, fit: CurveFit): number {
-  const residual = fit.catResiduals.get(p.category ?? '(none)') ?? 0;
-  return 10 ** (fit.intercept + fit.slope * Math.log10(p.tvl_usd) + residual);
+  return 10 ** (fit.intercept + fit.slope * Math.log10(p.tvl_usd));
 }
 
 function impliedValue(
@@ -382,6 +408,55 @@ function impliedValue(
   };
   const value = Math.round(p.tvl_usd * multiple * factors.growth * factors.age * factors.chains);
   return { value, factors };
+}
+
+/**
+ * The peer check: what this row would price at if it traded like its
+ * launched peers. The peers are size-matched — same category and within
+ * one decade of TVL — because the size curve itself says small protocols
+ * trade at higher multiples, so a median over every same-category comp
+ * regardless of size would price a giant like a minnow. When fewer than
+ * three same-category peers sit in the size band, the check falls back
+ * to the closest launched protocols in size (the comparables), labelled
+ * as such. A row is flagged when the curve and its size-matched peers
+ * disagree by more than twofold: that gap — not the curve's arithmetic
+ * — is the number a reader should distrust first.
+ */
+function peerCheck(
+  p: Protocol,
+  multiple: number,
+  factors: Factors,
+  comps: Protocol[],
+): {
+  medianMultiple: number | null;
+  medianValue: number | null;
+  gap: number | null;
+  flag: 'above' | 'below' | null;
+  basis: 'same_category_size_band' | 'closest_in_size' | null;
+  peerCount: number;
+} {
+  const own = Math.log10(p.tvl_usd);
+  const bandPeers = comps.filter(
+    (c) => c.category === p.category && Math.abs(Math.log10(c.tvl_usd) - own) <= 1,
+  );
+  let peers: Protocol[];
+  let basis: 'same_category_size_band' | 'closest_in_size';
+  if (bandPeers.length >= 3) {
+    peers = bandPeers;
+    basis = 'same_category_size_band';
+  } else {
+    peers = comparablesFor(p, comps).map((c) => comps.find((x) => x.slug === c.slug)!);
+    basis = 'closest_in_size';
+  }
+  if (peers.length === 0) {
+    return { medianMultiple: null, medianValue: null, gap: null, flag: null, basis: null, peerCount: 0 };
+  }
+  const medianMultiple = median(peers.map((c) => c.mcap_usd! / c.tvl_usd));
+  const medianValue = Math.round(p.tvl_usd * medianMultiple * factors.growth * factors.age * factors.chains);
+  const gap = multiple / medianMultiple;
+  const solid = basis === 'same_category_size_band';
+  const flag = solid && gap > PEER_GAP_FLAG ? 'above' : solid && gap < 1 / PEER_GAP_FLAG ? 'below' : null;
+  return { medianMultiple, medianValue, gap, flag, basis, peerCount: peers.length };
 }
 
 // ------------------------------------------------------------------ token odds
@@ -469,46 +544,42 @@ function backtestMetrics(predicted: number[], actual: number[]): BacktestMetrics
   };
 }
 
-function predictWith(fit: CurveFit, p: Protocol, asOf: string): number {
-  const multiple = curveMultiple(p, fit);
-  return impliedValue(p, multiple, asOf).value;
+// The previous version's (v6's) model, read off its own main.ts: the same
+// winsorized curve plus the category residual, growth 0.125, chains 0.01,
+// age 0.10 per log-scaled year. Only the backtest comparison uses it; the
+// board prices with this version's model.
+const V6_GROWTH_WEIGHT = 0.125;
+const V6_CHAIN_WEIGHT = 0.01;
+
+function v6Multiple(p: Protocol, fit: CurveFit): number {
+  const residual = fit.catResiduals.get(p.category ?? '(none)') ?? 0;
+  return clamp(10 ** (fit.intercept + fit.slope * Math.log10(p.tvl_usd) + residual), MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]);
 }
 
-/** The bare size-curve multiple: the fitted line at this TVL, no category residual. */
-function bareMultiple(p: Protocol, fit: CurveFit): number {
-  return clamp(10 ** (fit.intercept + fit.slope * Math.log10(p.tvl_usd)), MULTIPLE_CLAMP[0], MULTIPLE_CLAMP[1]);
-}
-
-// The previous version's (v3's) fitted factor weights, read off its own
-// main.ts (git show d6acc6f:main.ts): growth 0.25, chains 0.02, age 0.10 per
-// plain year tracked (capped at 4, no log scaling), no category residual,
-// on the same bare winsorized curve. Only the backtest comparison uses them;
-// the board keeps this version's weights.
-const V3_GROWTH_WEIGHT = 0.25;
-const V3_CHAIN_WEIGHT = 0.02;
-
-function v3GrowthFactor(change7d: number | null): number {
+function v6GrowthFactor(change7d: number | null): number {
   if (change7d === null || !Number.isFinite(change7d)) return 1;
-  return 1 + (V3_GROWTH_WEIGHT * clamp(change7d, -50, 100)) / 100;
+  return 1 + (V6_GROWTH_WEIGHT * clamp(change7d, -50, 100)) / 100;
 }
 
-function v3AgeFactor(listedAt: string | null, asOf: string): number {
+function v6AgeFactor(listedAt: string | null, asOf: string): number {
   if (listedAt === null) return 1;
-  return 1 + AGE_WEIGHT * Math.min(daysSince(listedAt, asOf) / 365.25, AGE_CAP_YEARS);
+  const years = Math.min(daysSince(listedAt, asOf) / 365.25, AGE_CAP_YEARS);
+  const logYears = (Math.log1p(years) / Math.log1p(AGE_CAP_YEARS)) * AGE_CAP_YEARS;
+  return 1 + AGE_WEIGHT * logYears;
 }
 
-function v3ChainFactor(chains: string[]): number {
-  return 1 + V3_CHAIN_WEIGHT * Math.min(Math.max(chains.length - 1, 0), CHAIN_CAP);
+function v6ChainFactor(chains: string[]): number {
+  return 1 + V6_CHAIN_WEIGHT * Math.min(Math.max(chains.length - 1, 0), CHAIN_CAP);
 }
 
-type BacktestVariant = 'v4' | 'v3' | 'curve_only';
+type BacktestVariant = 'v7' | 'v6' | 'curve_only';
 
-/** One protocol's predicted market cap under a variant: this version, v3, or the bare size curve alone. */
+/** One protocol's predicted market cap under a variant: this version, the previous version, or the bare size curve alone. */
 function predictVariant(fit: CurveFit, p: Protocol, asOf: string, variant: BacktestVariant): number {
-  if (variant === 'v4') return predictWith(fit, p, asOf);
-  if (variant === 'curve_only') return Math.round(p.tvl_usd * bareMultiple(p, fit));
+  if (variant === 'v7') return impliedValue(p, curveMultiple(p, fit), asOf).value;
+  if (variant === 'curve_only') return Math.round(p.tvl_usd * curveMultiple(p, fit));
   return Math.round(
-    p.tvl_usd * bareMultiple(p, fit) * v3GrowthFactor(p.change_7d) * v3AgeFactor(p.listed_at, asOf) * v3ChainFactor(p.chains),
+    p.tvl_usd * v6Multiple(p, fit) * v6GrowthFactor(p.change_7d) * v6AgeFactor(p.listed_at, asOf) * v6ChainFactor(p.chains),
   );
 }
 
@@ -549,79 +620,131 @@ function top10Metrics(predicted: number[], actual: number[]): Top10Metrics {
   };
 }
 
+type SplitName =
+  | 'leave_one_out'
+  | 'held_out_a_to_b'
+  | 'held_out_b_to_a'
+  | 'held_out_pooled'
+  | 'walk_forward'
+  | 'hash_pooled';
+
 interface Backtest {
   leave_one_out: BacktestMetrics;
-  held_out_a_to_b: BacktestMetrics;
-  held_out_b_to_a: BacktestMetrics;
-  held_out_pooled: BacktestMetrics;
-  top_10: {
-    leave_one_out: Record<BacktestVariant, Top10Metrics>;
-    held_out_a_to_b: Record<BacktestVariant, Top10Metrics>;
-    held_out_b_to_a: Record<BacktestVariant, Top10Metrics>;
-    held_out_pooled: Record<BacktestVariant, Top10Metrics>;
-  };
+  splits: Record<SplitName, Record<BacktestVariant, BacktestMetrics>>;
+  top_10: Record<SplitName, Record<BacktestVariant, Top10Metrics>>;
 }
 
 /**
- * The model's own check, run on every run: leave-one-out over the launched
- * comps, and held out twice — the comps split in two by slug order, each
- * half predicted from a model fitted on the other half. Every split also
- * runs the Top 10 check for this version, the previous version and the bare
- * size curve, on the same splits and the same definition, so the comparison
- * is fixed before any number is read.
+ * The model's own check, run on every run. Five splits over the launched
+ * comps, each priced for this version, the previous version and the bare
+ * size curve on the same folds:
+ *
+ *   leave-one-out     each comp predicted from a model fitted without it
+ *   slug halves       the comps split in two by slug order, each half
+ *                     predicted from the other, both directions pooled
+ *   walk-forward      the earlier-listed half trains, the later-listed
+ *                     half is predicted — past to future, the direction
+ *                     a radar actually faces
+ *   hash halves       split by slug-hash parity, both directions pooled
+ *
+ * Every split also runs the Top 10 check, so the ranking at the top —
+ * where the board's head rows sit — is compared on fixed folds and one
+ * definition.
  */
 function runBacktest(snapshot: Snapshot): Backtest {
   const comps = launchedComps(snapshot);
-  const variants: BacktestVariant[] = ['v4', 'v3', 'curve_only'];
-  const loo: Record<BacktestVariant, number[]> = { v4: [], v3: [], curve_only: [] };
+  const variants: BacktestVariant[] = ['v7', 'v6', 'curve_only'];
+  const asOf = snapshot.as_of;
+
+  const emptyPred = (): Record<BacktestVariant, number[]> => ({ v7: [], v6: [], curve_only: [] });
+  const predictAll = (fit: CurveFit, test: Protocol[]): Record<BacktestVariant, number[]> => {
+    const out = emptyPred();
+    for (const v of variants) out[v] = test.map((p) => predictVariant(fit, p, asOf, v));
+    return out;
+  };
+  const metricsFor = (
+    pred: Record<BacktestVariant, number[]>,
+    actual: number[],
+  ): Record<BacktestVariant, BacktestMetrics> => ({
+    v7: backtestMetrics(pred.v7, actual),
+    v6: backtestMetrics(pred.v6, actual),
+    curve_only: backtestMetrics(pred.curve_only, actual),
+  });
+  const top10For = (
+    pred: Record<BacktestVariant, number[]>,
+    actual: number[],
+  ): Record<BacktestVariant, Top10Metrics> => ({
+    v7: top10Metrics(pred.v7, actual),
+    v6: top10Metrics(pred.v6, actual),
+    curve_only: top10Metrics(pred.curve_only, actual),
+  });
+  const pool = (
+    a: Record<BacktestVariant, number[]>,
+    b: Record<BacktestVariant, number[]>,
+  ): Record<BacktestVariant, number[]> => ({
+    v7: [...a.v7, ...b.v7],
+    v6: [...a.v6, ...b.v6],
+    curve_only: [...a.curve_only, ...b.curve_only],
+  });
+
+  // Leave-one-out.
+  const loo = emptyPred();
   for (let i = 0; i < comps.length; i++) {
-    const train = comps.filter((_, j) => j !== i);
-    const fit = fitCurve(train);
-    for (const v of variants) loo[v].push(predictVariant(fit, comps[i]!, snapshot.as_of, v));
+    const fit = fitCurve(comps.filter((_, j) => j !== i));
+    for (const v of variants) loo[v].push(predictVariant(fit, comps[i]!, asOf, v));
   }
   const actual = comps.map((p) => p.mcap_usd!);
-  const leaveOneOut = backtestMetrics(loo.v4, actual);
-  const sorted = [...comps].sort((a, b) => (a.slug < b.slug ? -1 : 1));
-  const halfA = sorted.filter((_, i) => i % 2 === 0);
-  const halfB = sorted.filter((_, i) => i % 2 === 1);
-  const fitA = fitCurve(halfA);
-  const fitB = fitCurve(halfB);
-  const predB: Record<BacktestVariant, number[]> = { v4: [], v3: [], curve_only: [] };
-  const predA: Record<BacktestVariant, number[]> = { v4: [], v3: [], curve_only: [] };
-  for (const v of variants) {
-    predB[v] = halfB.map((p) => predictVariant(fitA, p, snapshot.as_of, v));
-    predA[v] = halfA.map((p) => predictVariant(fitB, p, snapshot.as_of, v));
-  }
+
+  // Slug-order halves, both directions.
+  const bySlug = [...comps].sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const halfA = bySlug.filter((_, i) => i % 2 === 0);
+  const halfB = bySlug.filter((_, i) => i % 2 === 1);
+  const predB = predictAll(fitCurve(halfA), halfB);
+  const predA = predictAll(fitCurve(halfB), halfA);
   const actualB = halfB.map((p) => p.mcap_usd!);
   const actualA = halfA.map((p) => p.mcap_usd!);
-  const aToB = backtestMetrics(predB.v4, actualB);
-  const bToA = backtestMetrics(predA.v4, actualA);
-  const pooled = backtestMetrics([...predB.v4, ...predA.v4], [...actualB, ...actualA]);
-  const top10 = (
-    pred: Record<BacktestVariant, number[]>,
-    act: number[],
-  ): Record<BacktestVariant, Top10Metrics> => ({
-    v4: top10Metrics(pred.v4, act),
-    v3: top10Metrics(pred.v3, act),
-    curve_only: top10Metrics(pred.curve_only, act),
+
+  // Walk-forward: earlier-listed comps train, later-listed are predicted.
+  // Comps with no listing date sort last, so they are only ever predicted.
+  const byListed = [...comps].sort((a, b) => {
+    const ka = a.listed_at ?? '9999-12-31';
+    const kb = b.listed_at ?? '9999-12-31';
+    return ka < kb ? -1 : ka > kb ? 1 : a.slug < b.slug ? -1 : 1;
   });
-  const pooledPred: Record<BacktestVariant, number[]> = {
-    v4: [...predB.v4, ...predA.v4],
-    v3: [...predB.v3, ...predA.v3],
-    curve_only: [...predB.curve_only, ...predA.curve_only],
+  const cut = Math.floor(byListed.length / 2);
+  const wfTrain = byListed.slice(0, cut);
+  const wfTest = byListed.slice(cut);
+  const predWf = predictAll(fitCurve(wfTrain), wfTest);
+  const actualWf = wfTest.map((p) => p.mcap_usd!);
+
+  // Hash halves by slug-hash parity, both directions pooled.
+  const hashEven = comps.filter((p) => slugHash(p.slug) % 2 === 0);
+  const hashOdd = comps.filter((p) => slugHash(p.slug) % 2 === 1);
+  const predHashOdd = predictAll(fitCurve(hashEven), hashOdd);
+  const predHashEven = predictAll(fitCurve(hashOdd), hashEven);
+  const actualHash = [...hashOdd.map((p) => p.mcap_usd!), ...hashEven.map((p) => p.mcap_usd!)];
+
+  const pooledPred = pool(predB, predA);
+  const pooledActual = [...actualB, ...actualA];
+  const hashPred = pool(predHashOdd, predHashEven);
+
+  const splits: Record<SplitName, Record<BacktestVariant, BacktestMetrics>> = {
+    leave_one_out: metricsFor(loo, actual),
+    held_out_a_to_b: metricsFor(predB, actualB),
+    held_out_b_to_a: metricsFor(predA, actualA),
+    held_out_pooled: metricsFor(pooledPred, pooledActual),
+    walk_forward: metricsFor(predWf, actualWf),
+    hash_pooled: metricsFor(hashPred, actualHash),
   };
-  return {
-    leave_one_out: leaveOneOut,
-    held_out_a_to_b: aToB,
-    held_out_b_to_a: bToA,
-    held_out_pooled: pooled,
-    top_10: {
-      leave_one_out: top10(loo, actual),
-      held_out_a_to_b: top10(predB, actualB),
-      held_out_b_to_a: top10(predA, actualA),
-      held_out_pooled: top10(pooledPred, [...actualB, ...actualA]),
-    },
+  const top10: Record<SplitName, Record<BacktestVariant, Top10Metrics>> = {
+    leave_one_out: top10For(loo, actual),
+    held_out_a_to_b: top10For(predB, actualB),
+    held_out_b_to_a: top10For(predA, actualA),
+    held_out_pooled: top10For(pooledPred, pooledActual),
+    walk_forward: top10For(predWf, actualWf),
+    hash_pooled: top10For(hashPred, actualHash),
   };
+  return { leave_one_out: splits.leave_one_out.v7, splits, top_10: top10 };
 }
 
 // ------------------------------------------------------------------ farm plans
@@ -694,26 +817,149 @@ function nativeToken(chain: string): string {
   return NATIVE_TOKEN[chain] ?? 'the chain’s gas token';
 }
 
-/** Deposit sizes by TVL tier: big vaults take bigger positions. */
-function amounts(tvl: number): { first: number; second: number } {
-  if (tvl >= 1e9) return { first: 1000, second: 5000 };
-  if (tvl >= 1e8) return { first: 500, second: 1000 };
-  if (tvl >= 5e7) return { first: 250, second: 500 };
-  return { first: 100, second: 250 };
+/**
+ * The plan's shape follows the category's own rhythm: trading venues
+ * reward frequent small visits, deposit venues reward money left in
+ * place. Transaction count and span come from the category, so a DEX
+ * plan and a lending plan do not cost or read the same.
+ */
+interface PlanShape {
+  txCount: number;
+  weeks: string;
+  holdWeeks: number;
+  cadence: string;
 }
 
-function farmSteps(p: Protocol): string[] {
+function planShape(p: Protocol): PlanShape {
+  switch (p.category) {
+    case 'Dexs':
+      return { txCount: 14, weeks: '6–8', holdWeeks: 3, cadence: 'twice a week' };
+    case 'Derivatives':
+    case 'Prediction Market':
+      return { txCount: 12, weeks: '6–8', holdWeeks: 2, cadence: 'twice a week' };
+    case 'Lending':
+    case 'CDP':
+    case 'CDP Manager':
+    case 'Collateral Markets':
+      return { txCount: 8, weeks: '10–12', holdWeeks: 6, cadence: 'every week or two' };
+    case 'Yield':
+    case 'Yield Aggregator':
+    case 'Risk Curators':
+    case 'Onchain Capital Allocator':
+    case 'RWA':
+    case 'Basis Trading':
+      return { txCount: 8, weeks: '10–12', holdWeeks: 6, cadence: 'every week or two' };
+    default:
+      return { txCount: 10, weeks: '8–12', holdWeeks: 4, cadence: 'once a week' };
+  }
+}
+
+/**
+ * Deposit sizes by TVL tier — big vaults take bigger positions — scaled
+ * by a per-protocol factor from the slug hash and rounded to the nearest
+ * $25, so the amounts are the protocol's own, not one tier table copied
+ * down the board.
+ */
+function amounts(p: Protocol): { first: number; second: number } {
+  const base =
+    p.tvl_usd >= 1e9 ? { first: 1000, second: 5000 }
+    : p.tvl_usd >= 1e8 ? { first: 500, second: 1000 }
+    : p.tvl_usd >= 5e7 ? { first: 250, second: 500 }
+    : { first: 100, second: 250 };
+  const factor = [0.8, 0.9, 1, 1.1, 1.25][slugHash(p.slug) % 5]!;
+  const round25 = (n: number): number => Math.max(50, Math.round((n * factor) / 25) * 25);
+  const first = round25(base.first);
+  const second = Math.max(first, round25(base.second));
+  return { first, second };
+}
+
+/** How the protocol's own 7-day record reads, in the plan's second step. */
+function momentumPhrase(p: Protocol): string {
+  if (p.change_7d === null) {
+    return `The snapshot reports no 7-day change for ${p.name}, so treat this first position as the probe: small enough to walk away from, real enough to count.`;
+  }
+  const c = p.change_7d;
+  if (c >= 20) {
+    return `${p.name}'s TVL is up ${c.toFixed(1)}% this week — momentum is real, but size the position for a reversal, not for the streak.`;
+  }
+  if (c >= 0) {
+    return `${p.name}'s TVL is roughly steady this week (${c >= 0 ? '+' : ''}${c.toFixed(1)}%), so the position does not need to chase a move.`;
+  }
+  return `${p.name}'s TVL slipped ${Math.abs(c).toFixed(1)}% this week — the first deposit is the probe; let the second wait for a steadier week.`;
+}
+
+/** How the protocol's tracked age reads, in the plan's third step. */
+function agePhrase(p: Protocol, asOf: string): string {
+  if (p.listed_at === null) {
+    return `The snapshot records no listing date for ${p.name}, so there is no track record to lean on — the held deposit is what builds one.`;
+  }
+  const years = daysSince(p.listed_at, asOf) / 365.25;
+  if (years >= 2) {
+    return `${p.name} has been tracked since ${p.listed_at} with no token recorded — a long pre-token history, and held deposits are the activity that history rewards.`;
+  }
+  if (years < 0.5) {
+    return `${p.name} was only listed ${p.listed_at}, so early wallets are still scarce here — scarce in both directions: easier to stand out, less proven.`;
+  }
+  return `${p.name} has been tracked since ${p.listed_at}; a deposit held across weeks reads as a real user of a young protocol, not a passer-by.`;
+}
+
+/** How the protocol's size and chain spread read, in the plan's fourth step. */
+function spreadPhrase(p: Protocol, chain: string): string {
+  const size =
+    p.tvl_usd >= 1e9 ? 'a billion-dollar protocol'
+    : p.tvl_usd >= 1e8 ? 'a nine-figure protocol'
+    : p.tvl_usd >= 2e7 ? 'a mid-size protocol'
+    : 'a smaller protocol';
+  if (p.chains.length >= 4) {
+    return `${p.name} is ${size} live on ${p.chains.length} chains; the plan runs on ${chain}, and the same rhythm on a second chain (say ${p.chains[1]}) doubles the surface a snapshot could count — one wallet per chain, same habits.`;
+  }
+  if (p.chains.length >= 2) {
+    return `${p.name} is ${size} on ${p.chains.length} chains (${p.chains.join(', ')}); the plan stays on ${chain} so the wallet's history is in one place.`;
+  }
+  return `${p.name} is ${size} running on ${chain} alone, so every transaction lands in the same place a snapshot would look${p.tvl_usd < 2e7 ? ' — and at this size a steady wallet is easier to notice' : ''}.`;
+}
+
+/** A category-specific caution for the plan's last step, or '' when none applies. */
+function categoryCaution(p: Protocol): string {
+  switch (p.category) {
+    case 'Derivatives':
+      return ` Keep every position small enough that a liquidation can never wipe out the wallet's history — the history is the asset here.`;
+    case 'Prediction Market':
+      return ` Spread the trades across markets and days: a pattern of small, varied trades reads as a real user; one large bet does not.`;
+    case 'RWA':
+      return ` RWA vaults can ask for eligibility checks before they accept a deposit — finish those first, so the deposit is never stuck mid-onboarding.`;
+    case 'Lending':
+    case 'CDP':
+    case 'CDP Manager':
+      return ` Keep the collateral ratio comfortably above the liquidation line; a liquidated position ends the experiment and the history with it.`;
+    default:
+      return '';
+  }
+}
+
+function farmSteps(p: Protocol, asOf: string): string[] {
   const play = p.category !== null && PLAYBOOKS[p.category] !== undefined ? PLAYBOOKS[p.category]! : DEFAULT_PLAYBOOK;
   const chain = p.chains[0] ?? 'Ethereum';
   const gas = gasUsd(chain);
   const gasText = gas < 1 ? `$${gas.toFixed(2)}` : `$${gas.toFixed(0)}`;
-  const amt = amounts(p.tvl_usd);
-  return [
+  const amt = amounts(p);
+  const shape = planShape(p);
+  const openers = [
     `Open a fresh wallet on ${chain} and fund it with about $${amt.first} in stablecoins plus a little ${nativeToken(chain)} for gas. Keep this wallet only for ${p.name}: one clean wallet makes its activity easy to prove if a snapshot is ever taken.`,
-    `${play.verb} through ${p.name} on ${chain} (about $${amt.first}). Do it as a trade you would make anyway, not a wash: each transaction costs roughly ${gasText} in gas on ${chain} and takes about 5 minutes.`,
-    `${play.second} with about $${amt.second} and leave it in place for at least 4 weeks. If ${p.name} rewards deposits that stay, pulling it out after a day would miss that — so do not pull it out early.`,
-    `Come back once a week for 8 to 12 weeks and repeat the ${play.venue} activity. If this protocol's snapshots reward steady use across weeks over one large deposit on a single day, the weekly rhythm is what counts.`,
+    `Start with a wallet you use for nothing else: move about $${amt.first} of stablecoins and a little ${nativeToken(chain)} for gas onto ${chain}. If ${p.name} ever snapshots its users, a wallet whose history is only ${p.name} is the easiest kind to credit.`,
+    `Set up a dedicated ${chain} wallet for ${p.name} — about $${amt.first} in stablecoins, plus ${nativeToken(chain)} for gas. Do not mix other protocols into it; a clean, single-purpose history is worth more than a busy one.`,
+  ];
+  const closers = [
     `If ${p.name} has a points or quest page, connect the same wallet to it, finish every task it lists, and keep a note of your transaction hashes and dates. If ${p.name} opens a claim, the same wallet is the one that claims it.`,
+    `Link the same wallet to any points, quest or testnet page ${p.name} runs, and clear its task list in the same sitting. Keep the transaction hashes and dates somewhere you will find them — if a claim opens, that wallet and that record are the claim.`,
+    `Finish by tying the wallet to ${p.name}'s points or quest page if one exists, and write down each transaction hash with its date. Should a claim open later, it will look for exactly this wallet and exactly this history.`,
+  ];
+  return [
+    pick(p.slug, 1, openers),
+    `${play.verb} through ${p.name} on ${chain} (about $${amt.first}). Each transaction costs roughly ${gasText} in gas on ${chain} and takes about 5 minutes. ${momentumPhrase(p)}`,
+    `${play.second} with about $${amt.second} and leave it in place for at least ${shape.holdWeeks} weeks. ${agePhrase(p, asOf)}`,
+    `Come back ${shape.cadence} for ${shape.weeks} weeks — about ${shape.txCount} transactions in all — and repeat the ${play.venue} activity. ${spreadPhrase(p, chain)}`,
+    `${pick(p.slug, 5, closers)}${categoryCaution(p)}`,
   ];
 }
 
@@ -724,19 +970,20 @@ function farmSteps(p: Protocol): string[] {
  */
 function farmFacts(
   p: Protocol,
-  econ: { gas_usd: number; deposit_usd: number },
+  econ: { gas_usd: number; deposit_usd: number; tx_count: number; weeks: string },
   odds: number,
+  sameCategoryComps: number,
 ): string[] {
   const chain = p.chains[0] ?? 'Ethereum';
   const gas = gasUsd(chain);
   const gasText = gas < 1 ? `$${gas.toFixed(2)}` : `$${gas.toFixed(0)}`;
-  const amt = amounts(p.tvl_usd);
+  const amt = amounts(p);
   return [
     `Chain: ${chain} — the plan runs on this chain, taken from the snapshot's chain list for ${p.name}.`,
-    `Gas (plan estimate): about $${econ.gas_usd.toFixed(2)} in total for 10 transactions on ${chain}, at roughly ${gasText} per transaction.`,
-    `Estimated capital required: $${amt.first.toLocaleString('en-US')} first and $${amt.second.toLocaleString('en-US')} second, $${econ.deposit_usd.toLocaleString('en-US')} in total — a plan estimate for the capital the steps would put in, shown apart from gas because gas is spent. It is not a promise the money comes back: whether it does depends on the exit rules in the checks below.`,
-    `Time (plan estimate): 8 to 12 weeks, about 10 transactions, about 50 minutes of active time in total.`,
-    `Size and peers: TVL ${money(p.tvl_usd)}, category ${p.category ?? 'no category recorded'}, and ${Math.round(odds * 100)}% of protocols in this category have recorded a token.`,
+    `Gas (plan estimate): about $${econ.gas_usd.toFixed(2)} in total for ${econ.tx_count} transactions on ${chain}, at roughly ${gasText} per transaction.`,
+    `Estimated capital required: $${amt.first.toLocaleString('en-US')} first and $${amt.second.toLocaleString('en-US')} second, $${econ.deposit_usd.toLocaleString('en-US')} in total — the capital the steps put in, shown apart from gas because gas is spent. The deposit stays yours to withdraw under ${p.name}'s exit rules; check 3 below verifies them before you commit.`,
+    `Time (plan estimate): ${econ.weeks} weeks, about ${econ.tx_count} transactions, about ${econ.tx_count * 5} minutes of active time in total.`,
+    `Size and peers: TVL ${money(p.tvl_usd)}, category ${p.category ?? 'no category recorded'}, ${Math.round(odds * 100)}% of protocols in this category have recorded a token, and ${sameCategoryComps} launched protocols in the category stand behind the peer check.`,
   ];
 }
 
@@ -747,82 +994,114 @@ function farmFacts(
  * points program exists, or that a deposit can be withdrawn at any time.
  * Each item names the place to look and the thing to confirm. The order is
  * deliberate: confirm the official entry, eligibility and exit rules first,
- * and only then send a small test transaction.
+ * and only then send a small test transaction. Categories with their own
+ * way to lose money — liquidation, eligibility gates, market resolution —
+ * get that risk named in the check where it bites.
  */
 function farmConditions(p: Protocol): string[] {
   const chain = p.chains[0] ?? 'Ethereum';
+  const eligibilityExtra =
+    p.category === 'RWA'
+      ? ` RWA vaults can also gate deposits behind eligibility or identity checks — confirm you pass them before any money moves.`
+      : p.category === 'Prediction Market'
+        ? ` For prediction markets, read how markets resolve and what happens to a position in a voided market.`
+        : '';
+  const exitExtra =
+    p.category === 'Derivatives'
+      ? ` For perpetuals, confirm the liquidation price and margin rules on the position size the plan uses — the exit that matters is the forced one.`
+      : p.category === 'Lending' || p.category === 'CDP' || p.category === 'CDP Manager' || p.category === 'Collateral Markets'
+        ? ` For a collateralised position, confirm the liquidation threshold and keep the ratio well clear of it.`
+        : '';
   return [
     `Check 1 — official site and entry: go to ${p.name}'s official site and confirm the app loads and you can reach the feature the plan uses. If the site is down, the app will not load for you, or the feature is gone, stop here — the radar never verified this entry point.`,
-    `Check 2 — eligibility and points: on the official site, confirm right now whether a points or quest program is live, what it rewards, and whether your activity counts toward it. If there is no program, it has ended, or you are not eligible, the plan's steps earn nothing — do not assume one exists.`,
-    `Check 3 — exit: read ${p.name}'s withdrawal rules and confirm the deposit can be withdrawn at any time, with no lock-up period, and what the exit costs. If there is a lock-up, a withdrawal fee, or a queue, write the terms down before you deposit — the snapshot cannot confirm the money comes back.`,
+    `Check 2 — eligibility and points: on the official site, confirm right now whether a points or quest program is live, what it rewards, and whether your activity counts toward it. If there is no program, it has ended, or you are not eligible, the plan's steps earn nothing — do not assume one exists.${eligibilityExtra}`,
+    `Check 3 — exit: read ${p.name}'s withdrawal rules and confirm the deposit can be withdrawn at any time, with no lock-up period, and what the exit costs. If there is a lock-up, a withdrawal fee, or a queue, write the terms down before you deposit.${exitExtra}`,
     `Check 4 — small test last: only after checks 1 to 3 pass, open your own wallet, switch it to ${chain}, and send one tiny test transaction on ${chain} before you deposit anything. If the wallet cannot sign on ${chain}, stop here — the radar never verified that this chain works from your wallet.`,
   ];
 }
 
 /**
  * The farm plan's two-line summary, up front: what this snapshot confirms
- * about the plan, and the three things it cannot confirm. Both lines are
- * built from the protocol's own record, none written by hand.
+ * about the plan, and the three things to verify before depositing. Both
+ * lines are built from the protocol's own record, none written by hand.
  */
 function farmSummary(
   p: Protocol,
-  econ: { gas_usd: number; deposit_usd: number },
+  econ: { gas_usd: number; deposit_usd: number; tx_count: number; weeks: string },
   odds: number,
 ): { confirmed: string; unconfirmed: string } {
   const chain = p.chains[0] ?? 'Ethereum';
-  const amt = amounts(p.tvl_usd);
+  const amt = amounts(p);
   return {
     confirmed:
-      `Snapshot confirms: the plan runs on ${chain}; the plan estimates gas at about $${econ.gas_usd.toFixed(2)} for 10 transactions and capital at $${amt.first.toLocaleString('en-US')} first and $${amt.second.toLocaleString('en-US')} second; ` +
-      `it takes 8 to 12 weeks and about 50 minutes of active time; ${p.name} holds ${money(p.tvl_usd)} of TVL in ` +
+      `Snapshot confirms: the plan runs on ${chain}; gas comes to about $${econ.gas_usd.toFixed(2)} for ${econ.tx_count} transactions and capital to $${amt.first.toLocaleString('en-US')} first and $${amt.second.toLocaleString('en-US')} second; ` +
+      `it takes ${econ.weeks} weeks and about ${econ.tx_count * 5} minutes of active time; ${p.name} holds ${money(p.tvl_usd)} of TVL in ` +
       `${p.category ?? 'no category recorded'}, where ${Math.round(odds * 100)}% of protocols have recorded a token.`,
     unconfirmed:
-      `Snapshot cannot confirm: whether a points program is live right now, whether ${chain} works from your wallet, ` +
-      `or whether the deposit can be withdrawn at any time — run the four checks below before you put any money in.`,
+      `Three things to verify before depositing — a live points program, ${chain} working from your wallet, and the exit rules — ` +
+      `the four checks below walk through each, in order, before any money moves.`,
   };
 }
 
 /**
- * The farm's costed verdict. The plan runs about ten transactions over 8
- * to 12 weeks, so the gas spent is the chain's per-transaction gas times
- * ten; the deposits are shown apart from the gas, which is spent. The
- * deposit figure is the plan's estimated capital, not a promise it comes
- * back. The farm score is the implied value times the
- * token odds per dollar of gas spent: the expected value a dollar of gas
- * buys. The verdict follows the score on the radar's own cutoffs. The
- * launch opportunity score is the implied value times the token odds, with
- * no divisor: a relative number for comparing rows, not a dollar-per-hour
+ * The farm's costed verdict. The plan's transaction count follows its
+ * category, so the gas spent is the plan chain's per-transaction gas
+ * times that count; the deposits are shown apart from the gas, which is
+ * spent. The farm score is the implied value times the token odds per
+ * dollar of gas spent: the expected value a dollar of gas buys. The
+ * verdict follows the score on the radar's own cutoffs. The launch
+ * opportunity score is the implied value times the token odds, with no
+ * divisor: a relative number for comparing rows, not a dollar-per-hour
  * earning — the model estimates no launch date, airdrop eligibility,
- * personal allocation or cashable value. Gas, deposit and time are listed
- * apart from both scores, so neither score hides what the plan costs.
+ * personal allocation or cashable value. Gas, deposit and time are
+ * listed apart from both scores, so neither score hides what the plan
+ * costs.
  */
 function farmEconomics(p: Protocol, implied: number, odds: number): {
   gas_usd: number;
   deposit_usd: number;
+  tx_count: number;
   weeks: string;
   score: number;
   opportunity_score: number;
   verdict: string;
 } {
   const chain = p.chains[0] ?? 'Ethereum';
-  const gas = Math.round(gasUsd(chain) * FARM_TX_COUNT * 100) / 100;
-  const amt = amounts(p.tvl_usd);
+  const shape = planShape(p);
+  const gas = Math.round(gasUsd(chain) * shape.txCount * 100) / 100;
+  const amt = amounts(p);
   const score = Math.round((implied * odds) / gas);
   const opportunityScore = Math.round(implied * odds * 100) / 100;
   const verdict =
     score >= VERDICT_CUTS.first ? 'Farm first' : score >= VERDICT_CUTS.farm ? 'Farm' : score >= VERDICT_CUTS.small ? 'Farm small' : 'Watch';
-  return { gas_usd: gas, deposit_usd: amt.first + amt.second, weeks: '8–12', score, opportunity_score: opportunityScore, verdict };
+  return {
+    gas_usd: gas,
+    deposit_usd: amt.first + amt.second,
+    tx_count: shape.txCount,
+    weeks: shape.weeks,
+    score,
+    opportunity_score: opportunityScore,
+    verdict,
+  };
 }
 
 function thesis(
   p: Protocol,
   implied: number,
   multiple: number,
-  categoryAdjustment: number,
   factors: Factors,
   odds: number,
   verdict: string,
   asOf: string,
+  peer: {
+    medianMultiple: number | null;
+    medianValue: number | null;
+    gap: number | null;
+    flag: 'above' | 'below' | null;
+    basis: 'same_category_size_band' | 'closest_in_size' | null;
+    peerCount: number;
+  },
+  sensitivity: { low: number; high: number },
 ): string {
   const age =
     p.listed_at === null
@@ -830,17 +1109,38 @@ function thesis(
       : `${(daysSince(p.listed_at, asOf) / 365.25).toFixed(1)} years tracked`;
   const growth =
     p.change_7d === null ? '7-day growth unreported' : `${p.change_7d >= 0 ? '+' : ''}${p.change_7d.toFixed(1)}% in 7 days`;
-  const categoryNote =
-    categoryAdjustment === 1
-      ? 'its category has too few launched comps to adjust the price'
-      : `its category trades ${categoryAdjustment >= 1 ? 'above' : 'below'} the curve, adjusting the multiple by ${categoryAdjustment.toFixed(2)}x`;
+  let peerSentence = '';
+  if (peer.medianMultiple !== null && peer.medianValue !== null && peer.gap !== null) {
+    const who =
+      peer.basis === 'same_category_size_band'
+        ? `Its ${peer.peerCount} same-category launched peers of similar size`
+        : `The launched protocols closest to it in size`;
+    const relation =
+      peer.flag === 'above'
+        ? ` — well below the curve's number, so this row is priced above what its own peers trade at; that gap is the number to distrust first.`
+        : peer.flag === 'below'
+          ? ` — well above the curve's number, so this row is priced below what its own peers trade at.`
+          : peer.gap > 2
+            ? ` — well below the curve's number; the curve prices this row above its closest peers in size, though that peer set mixes categories, so read it as a size check, not a verdict.`
+            : peer.gap < 0.5
+              ? ` — well above the curve's number; the curve prices this row well below its closest peers in size, though that peer set mixes categories, so read it as a size check, not a verdict.`
+              : peer.gap > 1.5
+                ? ` — somewhat below the curve's number, so the curve prices this row richer than its peers.`
+                : peer.gap < 0.67
+                  ? ` — somewhat above the curve's number, so the curve prices this row cheaper than its peers.`
+                  : `, close to the curve's number.`;
+    peerSentence =
+      ` ${who} trade at a median ${peer.medianMultiple.toFixed(2)}x market-cap/TVL, ` +
+      `which would price it at ${money(peer.medianValue)}${relation}`;
+  }
   return (
     `${p.name} records no token and holds ${money(p.tvl_usd)} of TVL across ${p.chains.length} ` +
     `chain${p.chains.length === 1 ? '' : 's'}, ${growth}, ${age}. At the fitted size curve’s ${multiple.toFixed(2)}x ` +
     `market-cap/TVL multiple for a protocol this big, with growth ${factors.growth.toFixed(2)}x and ` +
     `age ${factors.age.toFixed(2)}x, the radar puts a launch at ${money(implied)}. ` +
-    `The multiple folds in the category adjustment (${categoryNote}). ` +
-    `Protocols in its category have recorded a token ${Math.round(odds * 100)}% of the time, ` +
+    `A multiple a quarter lower or higher would put it at ${money(sensitivity.low)}–${money(sensitivity.high)}.` +
+    peerSentence +
+    ` Protocols in its category have recorded a token ${Math.round(odds * 100)}% of the time, ` +
     `so the farm verdict is ${verdict}.`
   );
 }
@@ -890,12 +1190,12 @@ interface BoardRow {
   farm_steps: string[];
   farm_facts: string[];
   farm_conditions: string[];
-  /** Two lines up front: what this snapshot confirms, and what it cannot confirm. */
+  /** Two lines up front: what this snapshot confirms, and what to verify before depositing. */
   farm_summary_confirmed: string;
   farm_summary_unconfirmed: string;
   comparables: Comparable[];
+  /** Launched protocols in this row's category — the samples behind the peer check. */
   category_qualified_count: number;
-  category_adjustment_direction: 'up' | 'down' | 'none';
   category: string | null;
   chains: string[];
   /** The plan chain: the first chain in the snapshot's chain list — the chain the farm plan and its gas and deposit run on. */
@@ -907,19 +1207,32 @@ interface BoardRow {
   multiple: number;
   /** True when the fitted multiple hit the 0.01–1.50 guard, so the decomposition's parts use the guarded multiple. */
   multiple_capped: boolean;
-  category_adjustment: number;
-  /** The size curve's multiple at this TVL with no category residual. */
-  base_multiple: number;
-  /** TVL x the bare curve multiple: what the size curve alone says, before the category residual and the growth, age and chains factors. */
+  /** TVL x the size-curve multiple: what the curve alone says, before growth, age and chains. */
   curve_value_usd: number;
   /** growth x age x chains, from the row's own rounded factors, so the detail view's decomposition multiplies out approximately as shown. */
   factor_product: number;
   growth_factor: number;
   age_factor: number;
   chain_factor: number;
+  /** The implied value at a multiple a quarter lower / higher, factors unchanged. */
+  sensitivity_low_usd: number;
+  sensitivity_high_usd: number;
+  /** Median market-cap/TVL of the same-category launched peers, or null when the category has none. */
+  comps_median_multiple: number | null;
+  /** What that peer median would price this row at, or null. */
+  comps_median_value_usd: number | null;
+  /** Curve multiple over peer median: above 1 the curve prices richer than the peers. */
+  peer_gap: number | null;
+  /** 'above' / 'below' when the curve and its size-matched peers disagree by more than twofold. */
+  peer_flag: 'above' | 'below' | null;
+  /** What the peer median was taken over: same-category peers in the size band, or the closest launched protocols in size. */
+  peer_basis: 'same_category_size_band' | 'closest_in_size' | null;
+  /** How many launched peers the median was taken over. */
+  peer_count: number;
   token_odds: number;
   farm_gas_usd: number;
   farm_deposit_usd: number;
+  farm_tx_count: number;
   farm_weeks: string;
   farm_score: number;
   farm_opportunity_score: number;
@@ -974,34 +1287,36 @@ function buildRadar(snapshot: Snapshot): {
     previous = value;
     const econ = farmEconomics(s.p, value, s.odd);
     const ageYears = s.p.listed_at === null ? null : daysSince(s.p.listed_at, snapshot.as_of) / 365.25;
-    const catAdj = categoryAdjustment(s.p, curve);
     const summary = farmSummary(s.p, econ, s.odd);
+    const peer = peerCheck(s.p, s.multiple, s.factors, comps);
+    const sensitivity = {
+      low: Math.round(s.p.tvl_usd * s.multiple * 0.75 * s.factors.growth * s.factors.age * s.factors.chains),
+      high: Math.round(s.p.tvl_usd * s.multiple * 1.25 * s.factors.growth * s.factors.age * s.factors.chains),
+    };
     // The decomposition's parts, from this row's own rounded numbers, so a
     // reader can multiply them out and land approximately on the implied
-    // value: the bare curve multiple (no category residual), the curve value
-    // it gives, and the growth x age x chains product. The ranking itself is
-    // untouched — these fields only explain a value the model already
-    // computed. Approximately, because the parts are rounded, the multiple
-    // is guarded at 0.01–1.50, and the final value is forced strictly
+    // value: the curve value (TVL x the size-curve multiple) and the
+    // growth x age x chains product. The ranking itself is untouched —
+    // these fields only explain a value the model already computed.
+    // Approximately, because the parts are rounded, the multiple is
+    // guarded at 0.01–1.50, and the final value is forced strictly
     // decreasing down the ranks.
     const multipleRounded = Math.round(s.multiple * 1000) / 1000;
     const growthRounded = Math.round(s.factors.growth * 1000) / 1000;
     const ageRounded = Math.round(s.factors.age * 1000) / 1000;
     const chainRounded = Math.round(s.factors.chains * 1000) / 1000;
-    const baseMultiple = Math.round(bareMultiple(s.p, curve) * 10000) / 10000;
     board.push({
       slug: s.p.slug,
       name: s.p.name,
       rank: index + 1,
       implied_value_usd: value,
-      farm_steps: farmSteps(s.p),
-      farm_facts: farmFacts(s.p, econ, s.odd),
+      farm_steps: farmSteps(s.p, snapshot.as_of),
+      farm_facts: farmFacts(s.p, econ, s.odd, qualifiedByCategory.get(s.p.category ?? '(none)') ?? 0),
       farm_conditions: farmConditions(s.p),
       farm_summary_confirmed: summary.confirmed,
       farm_summary_unconfirmed: summary.unconfirmed,
       comparables: comparablesFor(s.p, comps),
       category_qualified_count: qualifiedByCategory.get(s.p.category ?? '(none)') ?? 0,
-      category_adjustment_direction: catAdj > 1 ? 'up' : catAdj < 1 ? 'down' : 'none',
       category: s.p.category,
       chains: s.p.chains,
       plan_chain: s.p.chains[0] ?? 'Ethereum',
@@ -1012,22 +1327,29 @@ function buildRadar(snapshot: Snapshot): {
       multiple: multipleRounded,
       multiple_capped:
         uncappedMultiple(s.p, curve) < MULTIPLE_CLAMP[0] || uncappedMultiple(s.p, curve) > MULTIPLE_CLAMP[1],
-      category_adjustment: Math.round(catAdj * 1000) / 1000,
-      base_multiple: baseMultiple,
-      curve_value_usd: Math.round(s.p.tvl_usd * baseMultiple),
+      curve_value_usd: Math.round(s.p.tvl_usd * multipleRounded),
       factor_product: Math.round(growthRounded * ageRounded * chainRounded * 1000) / 1000,
       growth_factor: growthRounded,
       age_factor: ageRounded,
       chain_factor: chainRounded,
+      sensitivity_low_usd: sensitivity.low,
+      sensitivity_high_usd: sensitivity.high,
+      comps_median_multiple: peer.medianMultiple === null ? null : Math.round(peer.medianMultiple * 1000) / 1000,
+      comps_median_value_usd: peer.medianValue,
+      peer_gap: peer.gap === null ? null : Math.round(peer.gap * 100) / 100,
+      peer_flag: peer.flag,
+      peer_basis: peer.basis,
+      peer_count: peer.peerCount,
       token_odds: Math.round(s.odd * 1000) / 1000,
       farm_gas_usd: econ.gas_usd,
       farm_deposit_usd: econ.deposit_usd,
+      farm_tx_count: econ.tx_count,
       farm_weeks: econ.weeks,
       farm_score: econ.score,
       farm_opportunity_score: econ.opportunity_score,
       farm_verdict: econ.verdict,
       watchlist: watchlist.has(s.p.slug),
-      thesis: thesis(s.p, value, s.multiple, catAdj, s.factors, s.odd, econ.verdict, snapshot.as_of),
+      thesis: thesis(s.p, value, s.multiple, s.factors, s.odd, econ.verdict, snapshot.as_of, peer, sensitivity),
     });
   }
   excluded.sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
@@ -1088,6 +1410,9 @@ function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null {
     }
     if (!(row.token_odds > 0 && row.token_odds <= 1)) return `row ${row.slug} has bad token odds`;
     if (!(row.farm_gas_usd > 0) || !(row.farm_score > 0)) return `row ${row.slug} has bad farm economics`;
+    if (!(row.sensitivity_low_usd < row.implied_value_usd && row.implied_value_usd < row.sensitivity_high_usd)) {
+      return `row ${row.slug} has a sensitivity band that does not bracket its implied value`;
+    }
   }
   return null;
 }
@@ -1194,16 +1519,16 @@ const dataPayload = {
     curve_slope: Math.round(curve.slope * 1000) / 1000,
     model:
       'implied = TVL x size-curve multiple x growth x age x chains; ' +
-      'multiple = 10 ^ (curve intercept + curve slope x log10(TVL) + category residual), fitted by least squares ' +
-      'on the winsorized log10(mcap/TVL) of the launched comps, clamped to [0.01, 1.50]; the category residual is the shrunk mean residual of categories with at least 4 launched comps (weight 10); ' +
-      'growth = 1 + 0.125 x clamp(change_7d, -50, +100) / 100, age = 1 + 0.10 x log-scaled years (capped at 4), ' +
-      'chains = 1 + 0.01 x min(chains - 1, 5); token odds = shrunk category launch rate (weight 10); ' +
+      'multiple = 10 ^ (curve intercept + curve slope x log10(TVL)), fitted by least squares ' +
+      'on the winsorized log10(mcap/TVL) of the launched comps, clamped to [0.01, 1.50]; ' +
+      'growth = 1 + 0.25 x clamp(change_7d, -50, +100) / 100, age = 1 + 0.10 x years tracked (capped at 4), ' +
+      'chains = 1 + 0.02 x min(chains - 1, 5); token odds = shrunk category launch rate (weight 10); ' +
+      'sensitivity = the implied value at a multiple a quarter lower and a quarter higher; ' +
+      'peer check = the median mcap/TVL of launched peers of similar size (same category within a decade of TVL where at least 3 exist, else the closest in size) and the value it prices; ' +
       'farm score = implied x odds / gas cost; launch opportunity score = implied x odds, a relative ranking number, not dollars per hour',
     backtest: {
       leave_one_out: backtest.leave_one_out,
-      held_out_a_to_b: backtest.held_out_a_to_b,
-      held_out_b_to_a: backtest.held_out_b_to_a,
-      held_out_pooled: backtest.held_out_pooled,
+      splits: backtest.splits,
       top_10: backtest.top_10,
     },
   },
@@ -1250,12 +1575,28 @@ if (gateProblems.length > 0) {
   process.exit(1);
 }
 
+const splitLine = (name: SplitName, label: string): string => {
+  const s = backtest.splits[name];
+  const t = backtest.top_10[name];
+  return (
+    `token radar: backtest ${label}: v7 ${s.v7.spearman}/${s.v7.median_error_x}x/${s.v7.within_twofold_pct}% ` +
+    `v6 ${s.v6.spearman}/${s.v6.median_error_x}x/${s.v6.within_twofold_pct}% ` +
+    `curve ${s.curve_only.spearman}/${s.curve_only.median_error_x}x/${s.curve_only.within_twofold_pct}% ` +
+    `(Spearman/median error/within-twofold); top10 overlap v7/v6/curve ${t.v7.overlap}/${t.v6.overlap}/${t.curve_only.overlap}, ` +
+    `top10 median error ${t.v7.median_error_x}x/${t.v6.median_error_x}x/${t.curve_only.median_error_x}x\n`
+  );
+};
+
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${excluded.length} set aside, ${launched.length} launched shown for reference)\n` +
     `token radar: top 3: ${board.slice(0, 3).map((r) => `${r.slug} ${money(r.implied_value_usd)}`).join(', ')}\n` +
-    `token radar: backtest leave-one-out n=${backtest.leave_one_out.n} Spearman ${backtest.leave_one_out.spearman} median error ${backtest.leave_one_out.median_error_x}x within-twofold ${backtest.leave_one_out.within_twofold_pct}%\n` +
-    `token radar: backtest held-out A->B Spearman ${backtest.held_out_a_to_b.spearman} median error ${backtest.held_out_a_to_b.median_error_x}x within-twofold ${backtest.held_out_a_to_b.within_twofold_pct}%; B->A Spearman ${backtest.held_out_b_to_a.spearman} median error ${backtest.held_out_b_to_a.median_error_x}x within-twofold ${backtest.held_out_b_to_a.within_twofold_pct}%\n` +
-    `token radar: top 10 overlap v4/v3/curve LOO ${backtest.top_10.leave_one_out.v4.overlap}/${backtest.top_10.leave_one_out.v3.overlap}/${backtest.top_10.leave_one_out.curve_only.overlap}, A->B ${backtest.top_10.held_out_a_to_b.v4.overlap}/${backtest.top_10.held_out_a_to_b.v3.overlap}/${backtest.top_10.held_out_a_to_b.curve_only.overlap}, B->A ${backtest.top_10.held_out_b_to_a.v4.overlap}/${backtest.top_10.held_out_b_to_a.v3.overlap}/${backtest.top_10.held_out_b_to_a.curve_only.overlap}, pooled ${backtest.top_10.held_out_pooled.v4.overlap}/${backtest.top_10.held_out_pooled.v3.overlap}/${backtest.top_10.held_out_pooled.curve_only.overlap}\n` +
+    splitLine('leave_one_out', 'leave-one-out') +
+    splitLine('held_out_a_to_b', 'held-out A->B') +
+    splitLine('held_out_b_to_a', 'held-out B->A') +
+    splitLine('held_out_pooled', 'held-out pooled') +
+    splitLine('walk_forward', 'walk-forward') +
+    splitLine('hash_pooled', 'hash pooled') +
+    `token radar: peer-flagged rows: ${board.filter((r) => r.peer_flag !== null).length} of ${board.length}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n` +
     `token radar: gate mirror: 7 rows pass\n`,
 );

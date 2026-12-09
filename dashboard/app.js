@@ -12,44 +12,53 @@
  * The multiple is the fitted size curve's market-cap/TVL at the protocol's
  * own TVL: log10(market-cap/TVL) = 2.48 - 0.41 x log10(TVL), fitted by least
  * squares on the winsorized log ratios of the launched protocols, clamped to
- * 0.01-1.50, plus a category residual: for categories with at least four
- * launched comps, the shrunk mean of the category's residuals from the line
- * (weight 10 toward zero). Growth is 1 + 0.125 of the 7-day TVL change. Age
- * is 1 + 0.10 per log-scaled year tracked with no token recorded, up to
- * 1.40. Chains add 0.01 per extra chain, up to 1.05. Every factor is stored
- * on the row, so the detail view can show the arithmetic instead of
- * asserting it. Token odds are the shrunk share of the row's category that
+ * 0.01-1.50. Growth is 1 + 0.25 of the 7-day TVL change. Age is 1 + 0.10 per
+ * year tracked with no token recorded, up to 1.40. Chains add 0.02 per extra
+ * chain, up to 1.10. Every factor is stored on the row, so the detail view
+ * can show the arithmetic instead of asserting it. The previous version
+ * layered a category residual on the curve and halved the growth and chains
+ * weights; on the same backtest folds those terms won some splits and lost
+ * others, with Top 10 overlap tied in five of six, so this version prices
+ * with the plain curve and spends its complexity where a reader can check
+ * it: every detail view carries a peer check (the median market-cap/TVL of
+ * launched peers of similar size, and the value it prices) and a sensitivity
+ * band (the implied value at a multiple a quarter lower and a quarter
+ * higher). Token odds are the shrunk share of the row's category that
  * already records a token (weight 10 toward the snapshot-wide 54.9%). The
- * farm score is implied value x token odds per dollar of gas spent (about
- * 10 transactions over 8 to 12 weeks); the verdict follows the score:
- * 10M and up Farm first, 1M and up Farm, 100K and up Farm small, below that
- * Watch. Each detail view also lists the 3–5 launched protocols closest in
- * size (same category first) with the category's qualified sample count and
- * the residual's direction, and splits the farm plan into facts the snapshot
- * confirms and conditions to check before starting. The detail view also states the range honestly: the backtest's
- * median error is 3.6x, so half the launched protocols land within 3.6x of
- * a prediction either way. The backtest numbers in the strip above the
- * board are computed by main.ts on every run: leave-one-out over the 128
- * launched protocols that report a positive market cap (Spearman 0.415,
- * median error 3.6x, 32% within twofold), and held out twice (0.460 / 3.9x /
- * 31% and 0.407 / 3.3x / 31%), against 0.37 / 5.2x / 20% for the plain
- * median multiple and 0.41 / 4.2x / 26% for the category multiple it replaced.
+ * farm score is implied value x token odds per dollar of gas spent; each
+ * plan's transaction count and span follow its category (trading venues
+ * 12-14 transactions over 6-8 weeks, deposit venues 8 over 10-12), and the
+ * verdict follows the score: 10M and up Farm first, 1M and up Farm, 100K
+ * and up Farm small, below that Watch. Each detail view also lists the 3-5
+ * launched protocols closest in size (same category first) with the
+ * category's launched sample count, and splits the farm plan into facts the
+ * snapshot confirms and conditions to check before starting. The detail
+ * view also states the range honestly: the backtest's median error is 3.7x,
+ * so half the launched protocols land within 3.7x of a prediction either
+ * way. The backtest numbers in the strip above the board are computed by
+ * main.ts on every run: leave-one-out over the 128 launched protocols that
+ * report a positive market cap (Spearman 0.414, median error 3.7x, 29.7%
+ * within twofold), held out twice (0.447 / 3.7x / 31.3% and 0.405 / 3.3x /
+ * 28.1%), walk-forward (0.398 / 4.2x / 20.3%) and a hash split (0.428 /
+ * 4.0x / 28.1%) — each also run for the previous version and the bare size
+ * curve on the same folds.
  *
  * Deep links: #/detail/<slug> opens a protocol, #/filter/chain/<chain> and
  * #/filter/category/<category> open the board pre-filtered, #/tab/<board |
  * excluded | launched> opens a list. The filter link takes any combination
- * of segments — chain, category, plan (the plan chain), deposit (a maximum deposit), gas (a gas
- * budget) and samples (a minimum same-category sample count) — and the
- * address updates as the filters change, so a filtered view is shareable.
- * The board also carries the deposit, gas and sample count as columns, plus
- * the plan chain each row's farm plan runs on, so the reason a row survives
- * a filter is visible without opening it. The chain filter checks whether a
- * protocol supports that chain; the gas and deposit on a row are the plan
- * chain's numbers, so to cap the budget by chain, filter by plan chain. The
- * detail view breaks the implied value into its parts (the bare curve value,
- * then the category adjustment, then growth x age x chains), marks every
+ * of segments — chain, category, plan (the plan chain), deposit (a maximum
+ * deposit), gas (a gas budget) and samples (a minimum same-category sample
+ * count) — and the address updates as the filters change, so a filtered
+ * view is shareable. The board also carries the deposit, gas and sample
+ * count as columns, plus the plan chain each row's farm plan runs on, so
+ * the reason a row survives a filter is visible without opening it. The
+ * chain filter checks whether a protocol supports that chain; the gas and
+ * deposit on a row are the plan chain's numbers, so to cap the budget by
+ * chain, filter by plan chain. The detail view breaks the implied value
+ * into its parts (the curve value, then growth x age x chains), states the
+ * sensitivity band and the peer check next to the number, marks every
  * cross-category comparable, and opens the farm plan with two lines: what
- * the snapshot confirms, and what it cannot confirm.
+ * the snapshot confirms, and what to verify before depositing.
  */
 (function () {
   'use strict';
@@ -231,7 +240,7 @@
       return '<tr><th>#</th><th>Protocol</th><th>Category</th><th>Chains</th><th>Plan chain</th>' +
         '<th class="num">TVL</th><th class="num">7d</th><th class="num">Age</th>' +
         '<th class="num">Token odds</th><th class="num">Implied value</th>' +
-        '<th class="num">Deposit (est.)</th><th class="num">Gas (est.)</th><th class="num">Samples</th>' +
+        '<th class="num">Deposit<br>(est.)</th><th class="num">Gas<br>(est.)</th><th class="num">Samples</th>' +
         '<th>Farm verdict</th><th></th></tr>';
     }
     if (tab === 'excluded') {
@@ -249,7 +258,7 @@
       '<td><span class="name">' + esc(r.name) + '</span>' + watch +
       '<br><span class="slug">' + esc(r.slug) + '</span></td>' +
       '<td class="cat">' + esc(r.category || '—') + '</td>' +
-      '<td class="chains">' + esc(r.chains.slice(0, 3).join(', ')) + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</td>' +
+      '<td class="chains">' + esc(r.chains.slice(0, 2).join(', ')) + (r.chains.length > 2 ? ' +' + (r.chains.length - 2) : '') + '</td>' +
       '<td class="chains">' + esc(r.plan_chain) + '</td>' +
       '<td class="num">' + money(r.tvl_usd) + '</td>' +
       '<td class="num">' + pct(r.change_7d) + '</td>' +
@@ -279,6 +288,7 @@
   }
 
   function render() {
+    $('board').className = state.tab === 'board' ? 'board-table' : '';
     $('thead').innerHTML = headFor(state.tab);
     var body = $('tbody');
     var hint = '';
@@ -319,8 +329,6 @@
     if (!r) { box.hidden = true; box.innerHTML = ''; return; }
     var facts = r.farm_facts.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
     var conditions = r.farm_conditions.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
-    var adjPct = (r.category_adjustment - 1) * 100;
-    var adjPctText = (adjPct >= 0 ? '+' : '') + adjPct.toFixed(1) + '%';
     var comps = r.comparables.map(function (c) {
       return '<tr><td><span class="name">' + esc(c.name) + '</span>' +
         (c.cross_category ? '<span class="badge cross">cross-category</span>' : '') +
@@ -347,17 +355,14 @@
       '<span class="pill">implied <b>' + money(r.implied_value_usd) + '</b></span>' +
       '</div>' +
       '<p class="decomp">Why it ranks here: the size curve alone gives <b>' + money(r.curve_value_usd) + '</b> ' +
-      '(TVL × the bare curve multiple of <b>' + r.base_multiple.toFixed(4) + 'x</b>, with no category adjustment); ' +
-      'the category residual moves it <b>' + adjPctText + '</b> (×' + r.category_adjustment.toFixed(2) + '); ' +
+      '(TVL × the curve multiple of <b>' + r.multiple.toFixed(4) + 'x</b> for a protocol this big); ' +
       'growth, age and chains together multiply it by <b>' + r.factor_product.toFixed(3) + 'x</b> ' +
       '(' + r.growth_factor.toFixed(3) + ' × ' + r.age_factor.toFixed(3) + ' × ' + r.chain_factor.toFixed(3) + '). ' +
-      'Multiply the three parts and you land approximately on the implied value above.' +
+      'Multiply the two parts and you land approximately on the implied value above.' +
       (r.multiple_capped ? ' The multiple hit its 0.01–1.50 guard, so the parts use the guarded multiple.' : '') + '</p>' +
-      '<p class="range-line">The multiple folds in a category adjustment of <b>' + r.category_adjustment.toFixed(2) + 'x</b>' +
-      (r.category_adjustment === 1
-        ? ' (too few launched comps in this category to adjust the price)'
-        : ' (how this category’s tokens trade against the curve for their size)') +
-      '. Range, honestly: the backtest’s median error is <b>' + META.backtest.leave_one_out.median_error_x.toFixed(1) + '×</b>, ' +
+      '<p class="range-line">Sensitivity: a multiple a quarter lower or higher would put the launch at <b>' +
+      money(r.sensitivity_low_usd) + '–' + money(r.sensitivity_high_usd) + '</b>. ' +
+      'Range, honestly: the backtest’s median error is <b>' + META.backtest.leave_one_out.median_error_x.toFixed(1) + '×</b>, ' +
       'so half the launched protocols land within that of a prediction either way — a launch near ' +
       money(r.implied_value_usd) + ' would be unsurprising anywhere from ' +
       money(r.implied_value_usd / META.backtest.leave_one_out.median_error_x) + ' to ' +
@@ -366,13 +371,30 @@
       '<h3>Comparable launched protocols — check the price against</h3>' +
       '<p class="odds-line">The launched protocols closest to ' + esc(r.name) + ' in size' +
       (r.category ? ', same category first' : '') + ': ' + r.comparables.length + ' peers. ' +
-      'This category has <b>' + r.category_qualified_count + '</b> launched protocols behind the residual' +
-      (r.category_qualified_count < 4 ? ' — too few to adjust the price' : '') + ', and the category residual ' +
-      (r.category_adjustment_direction === 'up' ? 'adjusts this row <b>up</b>' :
-        r.category_adjustment_direction === 'down' ? 'adjusts this row <b>down</b>' : 'does <b>not adjust</b> this row') +
-      ' (×' + r.category_adjustment.toFixed(2) + ').</p>' +
-      (r.category_adjustment_direction === 'none'
-        ? '<p class="odds-line">Thin sample — same-category evidence is limited (同类证据有限): only ' + r.category_qualified_count + ' launched comps in this category, so this row’s multiple comes from the overall size curve, not from its peers — read the table as a size check, not a category verdict. And the ' + META.backtest.leave_one_out.median_error_x.toFixed(1) + '× next to the number is the median error across all 128 launched protocols, a historical reference for the whole board — not a confidence interval for this one protocol.</p>'
+      (r.comps_median_multiple !== null
+        ? 'Peer check: ' +
+          (r.peer_basis === 'same_category_size_band'
+            ? 'the <b>' + r.peer_count + '</b> same-category launched peers within a decade of this TVL'
+            : 'the launched protocols closest in size (the same-category sample in this size band is under 3, so the peer set mixes categories)') +
+          ' trade at a median <b>' + r.comps_median_multiple.toFixed(2) + 'x</b> market-cap/TVL, which would price this row at <b>' +
+          money(r.comps_median_value_usd) + '</b> — ' +
+          (r.peer_flag === 'above'
+            ? 'well below the curve’s number. <b>Flagged:</b> the curve prices this row above what its own peers trade at; that gap is the number to distrust first.'
+            : r.peer_flag === 'below'
+              ? 'well above the curve’s number. <b>Flagged:</b> the curve prices this row below what its own peers trade at.'
+              : r.peer_gap > 2
+                ? 'well below the curve’s number, so the curve prices this row above its closest peers in size — read it as a size check, not a verdict.'
+                : r.peer_gap < 0.5
+                  ? 'well above the curve’s number, so the curve prices this row well below its closest peers in size — read it as a size check, not a verdict.'
+                  : r.peer_gap > 1.5
+                    ? 'somewhat below the curve’s number, so the curve prices this row richer than its peers.'
+                    : r.peer_gap < 0.67
+                      ? 'somewhat above the curve’s number, so the curve prices this row cheaper than its peers.'
+                      : 'close to the curve’s number.')
+        : 'No launched peers to check against.') +
+      ' This category has <b>' + r.category_qualified_count + '</b> launched protocols in the snapshot.</p>' +
+      (r.category_qualified_count < 4
+        ? '<p class="odds-line">Thin sample — same-category evidence is limited (同类证据有限): only ' + r.category_qualified_count + ' launched comps in this category, so this row’s multiple comes from the overall size curve and the peer check above leans on size, not category. And the ' + META.backtest.leave_one_out.median_error_x.toFixed(1) + '× next to the number is the median error across all 128 launched protocols, a historical reference for the whole board — not a confidence interval for this one protocol.</p>'
         : '') +
       '<div class="tablewrap"><table><tr><th>Protocol</th><th>Category</th>' +
       '<th class="num">TVL</th><th class="num">Market cap</th><th class="num">MCap / TVL</th></tr>' +
@@ -386,10 +408,10 @@
       '<p class="farm-summary">' + esc(r.farm_summary_confirmed || '') + '</p>' +
       '<p class="farm-summary">' + esc(r.farm_summary_unconfirmed || '') + '</p>' +
       '<div class="farm-cost">' +
-      '<span>Gas, about 10 transactions <b>$' + r.farm_gas_usd.toFixed(2) + '</b> <span class="est">estimate</span></span>' +
+      '<span>Gas, ' + r.farm_tx_count + ' transactions <b>$' + r.farm_gas_usd.toFixed(2) + '</b> <span class="est">estimate</span></span>' +
       '<span>Estimated capital required <b>$' + r.farm_deposit_usd.toLocaleString('en-US') + '</b> <span class="est">estimate</span></span>' +
       '<span>Time <b>' + esc(r.farm_weeks) + ' weeks</b> <span class="est">estimate</span></span>' +
-      '<span>Active time, about 10 × 5 min <b>~50 min</b> <span class="est">estimate</span></span>' +
+      '<span>Active time, about ' + r.farm_tx_count + ' × 5 min <b>~' + (r.farm_tx_count * 5) + ' min</b> <span class="est">estimate</span></span>' +
       '<span>Farm score <b>' + r.farm_score.toLocaleString('en-US') + '</b></span>' +
       '<span>Launch opportunity score <b>' + r.farm_opportunity_score.toLocaleString('en-US') + '</b></span>' +
       '<span>Verdict <b>' + esc(r.farm_verdict) + '</b></span>' +
